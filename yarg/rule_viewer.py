@@ -1,10 +1,12 @@
-import ida_kernwin as kw
+import itertools
+from contextlib import suppress
 
+import ida_kernwin as kw
 from PySide6 import QtGui, QtWidgets
 
 
 _open_viewers = []
-_next_viewer_id = 1
+_viewer_ids = itertools.count(1)
 
 
 class YaraRuleViewer(kw.PluginForm):
@@ -28,33 +30,21 @@ class YaraRuleViewer(kw.PluginForm):
         self._parent.setLayout(layout)
 
     def OnClose(self, form):
-        try:
+        with suppress(ValueError):
             _open_viewers.remove(self)
-        except ValueError:
-            pass
         self._parent = None
 
 
 def close_all_viewers() -> None:
     for viewer in list(_open_viewers):
-        try:
-            viewer.Close()
-        except Exception:
-            pass
+        # PluginForm.Close has no default for its options argument.
+        with suppress(Exception):
+            viewer.Close(0)
     _open_viewers.clear()
 
 
 def show_yara_rule(title: str, rule_text: str) -> None:
-    title = _next_viewer_title(title)
     viewer = YaraRuleViewer(rule_text)
-    # Track the viewer only after Show succeeds so a failed Show does not leave a stale,
-    # never-closed entry in _open_viewers.
-    viewer.Show(title, kw.PluginForm.WOPN_DP_TAB)
+    viewer.Show(f"{title} #{next(_viewer_ids)}", kw.PluginForm.WOPN_DP_TAB)
+    # Appended only after Show so a Show that raises leaves no stale entry.
     _open_viewers.append(viewer)
-
-
-def _next_viewer_title(title: str) -> str:
-    global _next_viewer_id
-    viewer_id = _next_viewer_id
-    _next_viewer_id += 1
-    return f"{title} #{viewer_id}"

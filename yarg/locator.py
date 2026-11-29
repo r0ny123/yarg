@@ -1,8 +1,7 @@
-from capstone.x86_const import *
+from capstone.x86_const import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
 
-from .utils import get_reg, dbg_print, get_bitness, get_reg_size
-from .encoding import ModRm, Sib, Displacement
-
+from .encoding import Displacement, ModRm, Sib
+from .utils import get_bitness, get_reg, get_reg_size
 
 OPERAND_MODRM_REG = 0
 OPERAND_MODRM_RM = 1
@@ -12,113 +11,63 @@ OPERAND_DISP = 4
 
 
 class OperandLocator:
-    """Map capstone operands to raw operands"""
+    """Map capstone operands to the encoded field (ModR/M reg or rm, SIB, imm, disp) that carries them."""
 
     def __init__(self, instr, modrm: ModRm | None, sib: Sib | None, disp: Displacement | None):
         self._instr = instr
-
-        self._mapping = [None, None, None, None, None]
-
+        self._mapping = [None] * 5
         self._modrm = modrm
         self._sib = sib
         self._disp = disp
 
         if len(instr.operands) > len(self._mapping):
-            print(f"[!] Instruction at '{self._instr.address:08X}' have too much operands. Operands Locating failed")
+            print(f"[!] Instruction at '{instr.address:08X}' have too much operands. Operands Locating failed")
             return
 
-        dbg_print(f"Locator NO: {len(self._instr.operands)}")
-        for operand in self._instr.operands:
-            if operand.type == X86_OP_IMM:
-                self._mapping[OPERAND_IMM] = operand
-                continue
+        for operand in instr.operands:
+            slot = self._slot_for(operand)
+            if slot is not None:
+                self._mapping[slot] = operand
 
-            if self._modrm and self._modrm.is_only_reg() and not self.locate(OPERAND_MODRM_RM):
-                if operand.type == X86_OP_REG:
-                    modrm_reg = get_reg(self._modrm.rm_id, get_reg_size(operand.reg), instr)
+    def _slot_for(self, operand) -> int | None:
+        instr, modrm, sib = self._instr, self._modrm, self._sib
+        is_reg = operand.type == X86_OP_REG
+        is_mem = operand.type == X86_OP_MEM
 
-                    if operand.reg == modrm_reg:
-                        dbg_print("_modrm + is_only_reg() -> OPERAND_MODRM_RM")
-                        self._mapping[OPERAND_MODRM_RM] = operand
-                        continue
+        if operand.type == X86_OP_IMM:
+            return OPERAND_IMM
 
-            if (
-                operand.type == X86_OP_MEM
-                and self._modrm
-                and self._modrm.is_mem_with_rm_base_reg()
-                and not self.locate(OPERAND_MODRM_RM)
-                and get_reg_size(operand.mem.base)
-            ):
-                modrm_reg = get_reg(self._modrm.rm_id, get_reg_size(operand.mem.base), instr)
+        rm_free = self._mapping[OPERAND_MODRM_RM] is None
+        if modrm and modrm.is_only_reg() and rm_free and is_reg:
+            if operand.reg == get_reg(modrm.rm_id, get_reg_size(operand.reg), instr):
+                return OPERAND_MODRM_RM
 
-                if operand.mem.base == modrm_reg:
-                    dbg_print("_modrm + is_mem_with_rm_base_reg() -> OPERAND_MODRM_RM")
-                    self._mapping[OPERAND_MODRM_RM] = operand
-                    continue
+        if is_mem and modrm and modrm.is_mem_with_rm_base_reg() and rm_free and get_reg_size(operand.mem.base):
+            if operand.mem.base == get_reg(modrm.rm_id, get_reg_size(operand.mem.base), instr):
+                return OPERAND_MODRM_RM
 
-            if (
-                operand.type == X86_OP_MEM
-                and self._modrm
-                and self._modrm.is_mem_with_sib()
-                and not self.locate(OPERAND_SIB)
-                and self._sib
-                and self._sib.is_mem_with_base_reg()
-            ):
+        if is_mem and modrm and modrm.is_mem_with_sib() and self._mapping[OPERAND_SIB] is None and sib:
+            if sib.is_mem_with_base_reg():
                 base_size = get_reg_size(operand.mem.base) or get_bitness()
-                sib_base_reg = get_reg(self._sib.base_id, base_size, instr)
+                if operand.mem.base == get_reg(sib.base_id, base_size, instr):
+                    return OPERAND_SIB
 
-                if operand.mem.base == sib_base_reg:
-                    dbg_print("_modrm + is_mem_with_sib() -> OPERAND_SIB")
-
-                    self._mapping[OPERAND_SIB] = operand
-                    continue
-
-            if (
-                operand.type == X86_OP_MEM
-                and self._modrm
-                and self._modrm.is_mem_with_sib()
-                and not self.locate(OPERAND_SIB)
-                and self._sib
-                and self._sib.is_mem_with_only_index_disp_32()
-            ):
+            if sib.is_mem_with_only_index_disp_32():
                 index_size = get_reg_size(operand.mem.index) or get_bitness()
-                sib_index_reg = get_reg(self._sib.index_id, index_size, instr)
+                if operand.mem.index == get_reg(sib.index_id, index_size, instr):
+                    return OPERAND_SIB
 
-                if operand.mem.index == sib_index_reg:
-                    dbg_print("_modrm + is_mem_with_sib() -> OPERAND_SIB")
+        if not modrm and not sib and self._disp and is_mem and self._disp.disp == operand.mem.disp:
+            return OPERAND_DISP
 
-                    self._mapping[OPERAND_SIB] = operand
-                    continue
+        if is_mem and modrm and modrm.is_mem_rip_rel():
+            return OPERAND_DISP
 
-            if (
-                not self._modrm
-                and not self._sib
-                and self._disp
-                and operand.type == X86_OP_MEM
-                and self._disp.disp == operand.mem.disp
-            ):
-                dbg_print("not _modrm + not _sib (only disp) -> OPERAND_DISP")
-                self._mapping[OPERAND_DISP] = operand
-                continue
+        if modrm and is_reg and get_reg_size(operand.reg) and self._mapping[OPERAND_MODRM_REG] is None:
+            if operand.reg == get_reg(modrm.reg_id, get_reg_size(operand.reg), instr):
+                return OPERAND_MODRM_REG
 
-            if operand.type == X86_OP_MEM and self._modrm and self._modrm.is_mem_rip_rel():
-                dbg_print("_modrm +  is_mem_rip_rel() -> OPERAND_DISP")
-                self._mapping[OPERAND_DISP] = operand
-                continue
-
-            if self._modrm and operand.type == X86_OP_REG and get_reg_size(operand.reg):
-                modreg_reg = get_reg(self._modrm.reg_id, get_reg_size(operand.reg), instr)
-
-                if operand.reg == modreg_reg and not self.locate(OPERAND_MODRM_REG):
-                    dbg_print("modreg_reg -> OPERAND_MODRM_REG")
-                    self._mapping[OPERAND_MODRM_REG] = operand
-                    continue
-
-        dbg_print(f"OPERAND_MODRM_REG: {self.locate(OPERAND_MODRM_REG)}")
-        dbg_print(f"OPERAND_MODRM_RM: {self.locate(OPERAND_MODRM_RM)}")
-        dbg_print(f"OPERAND_SIB: {self.locate(OPERAND_SIB)}")
-        dbg_print(f"OPERAND_IMM: {self.locate(OPERAND_IMM)}")
-        dbg_print(f"OPERAND_MODRM_REG: {self.locate(OPERAND_DISP)}")
+        return None
 
     def locate(self, id: int):
         if id >= len(self._mapping):

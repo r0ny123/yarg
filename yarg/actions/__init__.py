@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from typing import Optional, Type
 
 import ida_kernwin as kw
 
@@ -15,11 +14,9 @@ ACTION_PREFIX = "YargForYara:"
 
 @dataclass(frozen=True)
 class ActionSpec:
-    handler: Type[kw.action_handler_t]
+    handler: type[kw.action_handler_t]
     text: str
-    shortcut: Optional[str] = None
-    tooltip: Optional[str] = None
-    icon_path: Optional[str] = None
+    shortcut: str | None = None
 
 
 DEFAULT_ACTIONS = (
@@ -38,7 +35,6 @@ class Hooks(kw.UI_Hooks):
     def populating_widget_popup(self, widget, popup_handle, ctx=None):
         if kw.get_widget_type(widget) not in (kw.BWN_DISASM, kw.BWN_DISASM_ARROWS):
             return
-
         for action_desc in self._actions_manager.actions:
             kw.attach_action_to_popup(widget, popup_handle, action_desc.name, POPUP_PATH)
 
@@ -46,8 +42,6 @@ class Hooks(kw.UI_Hooks):
 class ActionsManager:
     def __init__(self):
         self._actions: list[kw.action_desc_t] = []
-        self._action_names: list[str] = []
-        self._handlers: list[kw.action_handler_t] = []
 
     @property
     def actions(self) -> tuple[kw.action_desc_t, ...]:
@@ -61,33 +55,18 @@ class ActionsManager:
         return True
 
     def register(self, spec: ActionSpec) -> bool:
-        icon = -1
-        if spec.icon_path:
-            icon = kw.load_custom_icon(spec.icon_path)
         action_name = self.action_name(spec)
         kw.unregister_action(action_name)
-        handler = spec.handler()
-        action_desc = kw.action_desc_t(
-            action_name,
-            spec.text,
-            handler,
-            spec.shortcut,
-            spec.tooltip,
-            icon,
-        )
+        action_desc = kw.action_desc_t(action_name, spec.text, spec.handler(), spec.shortcut)
         if not kw.register_action(action_desc):
             return False
         self._actions.append(action_desc)
-        self._action_names.append(action_name)
-        self._handlers.append(handler)
         return True
 
     def unregister_all(self) -> None:
-        for action_name in reversed(self._action_names):
-            kw.unregister_action(action_name)
+        for action_desc in reversed(self._actions):
+            kw.unregister_action(action_desc.name)
         self._actions.clear()
-        self._action_names.clear()
-        self._handlers.clear()
 
     @staticmethod
     def action_name(spec: ActionSpec) -> str:

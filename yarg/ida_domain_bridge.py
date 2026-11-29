@@ -11,36 +11,22 @@ def current_database():
         yield db
     finally:
         if _is_ida_library_mode():
-            close = getattr(db, "close", None)
-            if close is not None:
+            if (close := getattr(db, "close", None)) is not None:
                 close()
-            return
-
-        unhook = getattr(db, "unhook", None)
-        if unhook is not None:
+        elif (unhook := getattr(db, "unhook", None)) is not None:
             unhook()
 
 
 def _is_ida_library_mode() -> bool:
-    ida_kernwin = None
     try:
-        import ida_kernwin as imported_ida_kernwin
-
-        ida_kernwin = imported_ida_kernwin
+        import ida_kernwin
     except ImportError:
         try:
-            from ida_domain import database as ida_database
-
-            ida_kernwin = getattr(ida_database, "ida_kernwin", None)
+            from ida_domain.database import ida_kernwin
         except Exception:
-            ida_kernwin = None
-
-    is_ida_library = getattr(ida_kernwin, "is_ida_library", None)
-    if is_ida_library is None:
-        return False
-
+            return False
     try:
-        return bool(is_ida_library())
+        return bool(ida_kernwin.is_ida_library())
     except Exception:
         return False
 
@@ -48,18 +34,14 @@ def _is_ida_library_mode() -> bool:
 def _database_cls():
     global Database
     if Database is None:
-        from ida_domain import Database as imported_database
-
-        Database = imported_database
+        from ida_domain import Database
     return Database
 
 
 def _flowchart_cls():
     global FlowChart
     if FlowChart is None:
-        from ida_domain.flowchart import FlowChart as imported_flowchart
-
-        FlowChart = imported_flowchart
+        from ida_domain.flowchart import FlowChart
     return FlowChart
 
 
@@ -72,14 +54,10 @@ def iter_basic_blocks(db, func):
 
 
 def has_xrefs_to(db, ea: int) -> bool:
-    if db is None or not hasattr(db, "xrefs"):
-        return False
-
-    xrefs_api = db.xrefs
-    refs_to = getattr(xrefs_api, "to_ea", None) or getattr(xrefs_api, "to", None)
+    xrefs = getattr(db, "xrefs", None)
+    refs_to = getattr(xrefs, "to_ea", None) or getattr(xrefs, "to", None)
     if refs_to is None:
         return False
-
     try:
         return any(True for _ in refs_to(ea))
     except Exception:

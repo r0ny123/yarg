@@ -282,7 +282,22 @@ def test_rex_reg_reg_frees_r_and_b():
 
 def test_rex_opcode_register_frees_b():
     # 41 50 = push r8: the register lives in the opcode's low bits, extended by REX.B.
-    assert _patternize(b"\x41\x50", _rex_settings(True), bits=64) == "(40|41)5?"
+    assert _patternize(b"\x41\x50", _rex_settings(True), bits=64) == "(40|41)(50|51|52|53|54|55|56|57)"
+
+
+def test_register_opcode_wildcards_only_the_register_bits():
+    # Bit 3 of a +r opcode selects the operation, so `push ebx` must never match a `pop`,
+    # nor `mov bl, imm8` a `mov ebx, imm32`.
+    s = _rex_settings(True)
+    assert _patternize(b"\x53", s) == "(50|51|52|53|54|55|56|57)"
+    assert _patternize(b"\x5b", s) == "(58|59|5A|5B|5C|5D|5E|5F)"
+    assert _patternize(b"\xb3\x01", s) == "(B0|B1|B2|B3|B4|B5|B6|B7)01"
+
+
+def test_register_opcode_is_literal_when_its_register_is_held():
+    assert _patternize(b"\x53", _rex_settings(True, wildcard_gp=False)) == "53"
+    # ebp is a stack register, which GP wildcarding does not cover.
+    assert _patternize(b"\x55", _rex_settings(True)) == "55"
 
 
 def test_rex_template_self_matches_source_bytes():

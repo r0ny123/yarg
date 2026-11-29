@@ -106,19 +106,11 @@ def test_locator_resolves_sib_register_size():
     assert locator.locate(OPERAND_SIB) is op
 
 
-def test_defensive_imm_and_disp_parameterization():
-    settings = SettingsDialog()
-    settings.address_parameterization_mode = 2
-    settings.offset_parameterization_mode = 2
-
-    # Displacement with size 1
-    disp = Displacement(disp=5, offset=0, size=1, data=b"\x05", modrm=None, sib=None)
-    assert disp.parameterize_address(settings) == "05"
-    assert disp.parameterize_offset(settings) == "05"
-
-    # Displacement with size 4
-    disp4 = Displacement(disp=5, offset=0, size=4, data=b"\x01\x02\x03\x04", modrm=None, sib=None)
-    assert disp4.parameterize_address(settings) == "????0304"
+def test_displacement_mask_never_exceeds_its_size():
+    # Keeping the last two bytes of a one-byte displacement must not invent a byte.
+    assert Displacement(disp=5, data=b"\x05").masked(2) == "05"
+    assert Displacement(disp=5, data=b"\x01\x02\x03\x04").masked(2) == "????0304"
+    assert Displacement(disp=5, data=b"\x01\x02\x03\x04").masked() == "????????"
 
 
 def test_fold_does_not_overmatch_held_register_field():

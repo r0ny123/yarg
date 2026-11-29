@@ -10,6 +10,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - The REX prefix is now literal unless a register field of the instruction is wildcarded, and each register-extension bit (`R`/`X`/`B`) varies only when the ModR/M, SIB or opcode register field it extends is wildcarded. Previously `R`/`X`/`B` always varied, so `sub rsp, 28h` became `(48|49|…|4F)83EC??`, which also matched `sub r12, …` and broke the fixed-byte run YARA uses as a scan atom. With "Hold REX.W fixed" off, `REX.W` now varies only together with the registers.
 - Stack-frame disp8/disp32 size variants are emitted only when the stack displacement is wildcarded, and then in both directions regardless of the observed value: `[ebp-0x120]` now also matches a disp8 slot. A literal displacement keeps its single canonical encoding.
 - Bumped the `yara-x` dependency from 1.17.0 to 1.25.0.
+- Bumped `ida-domain` from 0.5.0 to 0.6.0, and the development `idapro` pin from 0.0.9 to 0.0.11 (0.6.0 requires `idapro>=0.0.10`).
+- The four rule-generation actions share one handler base instead of repeating the bitness check, disassembler setup, settings dialog and database guard; warning texts and rule names are unchanged.
+- Internal cleanup of the pattern engine with no change in generated patterns: explicit imports, one shared helper for "wildcard all but the last N bytes", and removal of the unused debug-print machinery and unused ModR/M/SIB predicates.
+
+### Fixed
+- The plugin manifest declared `idaVersions` as the deprecated list `["9.3"]`, which the Hex-Rays plugin manager reads as exactly 9.3, so the plugin was not offered on IDA 9.4 or 9.5. It is now the version spec `>=9.3`.
+- With no selection, "create rule from selection" reported "Selected range read failed" for an invalid address instead of "Selected range is invalid": the success flag of `read_range_selection` was ignored.
+- In library mode, an exception raised while the database was open was silently swallowed by a `return` inside a `finally` block.
+- Generated-rule tabs were never closed on plugin unload or reload: `PluginForm.Close()` was called without its required `options` argument and the resulting `TypeError` was suppressed.
+- The 16-bit `DI` register was missing from the DI register group, so `di` operands were never wildcarded while `si` operands were.
+- Plugin cleanup could raise `AttributeError` when run a second time after a reload.
+- `PUSH`/`POP`, `INC`/`DEC`, `XCHG` and `MOV reg, imm` opcodes that embed a register were wildcarded as a whole low nibble (`5?`, `4?`, `9?`, `B?`). Bit 3 of that nibble selects the operation, so a `push ebx` pattern also matched `pop ebx`, and `mov bl, imm8` matched `mov ebx, …` with the wrong immediate length. Only the three register bits vary now, and only when the register is selected for parameterization; otherwise the opcode stays literal, as ModR/M registers already did.
 
 ### Removed
 - Accumulator ↔ generic-ModR/M encoding variants and the "Accumulator encoding variants" setting. The generic alternates were pinned to the accumulator register (`81 C0 …`), an encoding compilers do not emit, and the alternation removed every fixed byte from the instruction.
