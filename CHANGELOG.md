@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Changed
 - The REX prefix is now literal unless a register field of the instruction is wildcarded, and each register-extension bit (`R`/`X`/`B`) varies only when the ModR/M, SIB or opcode register field it extends is wildcarded. Previously `R`/`X`/`B` always varied, so `sub rsp, 28h` became `(48|49|…|4F)83EC??`, which also matched `sub r12, …` and broke the fixed-byte run YARA uses as a scan atom. With "Hold REX.W fixed" off, `REX.W` now varies only together with the registers.
 - Stack-frame disp8/disp32 size variants are emitted only when the stack displacement is wildcarded, and then in both directions regardless of the observed value: `[ebp-0x120]` now also matches a disp8 slot. A literal displacement keeps its single canonical encoding.
+- Bumped the `yara-x` dependency from 1.17.0 to 1.25.0.
 
 ### Removed
 - Accumulator ↔ generic-ModR/M encoding variants and the "Accumulator encoding variants" setting. The generic alternates were pinned to the accumulator register (`81 C0 …`), an encoding compilers do not emit, and the alternation removed every fixed byte from the instruction.

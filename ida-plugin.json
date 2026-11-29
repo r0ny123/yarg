@@ -30,7 +30,7 @@
     "pythonDependencies": [
       "ida-domain==0.5.0",
       "capstone==5.0.9",
-      "yara-x==1.17.0"
+      "yara-x==1.25.0"
     ],
     "idaVersions": [
       "9.3"
