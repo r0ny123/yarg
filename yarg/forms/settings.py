@@ -35,6 +35,43 @@ def _with_regs(current, regs, include):
     return list(dict.fromkeys([*current, *regs])) if include else [x for x in current if x not in regs]
 
 
+_KEEP_HIGH_BYTES_TIP = (
+    "Addresses in one binary usually share their high bytes. Keeping them makes the rule "
+    "stricter; wildcarding everything survives a rebuild at a different base."
+)
+
+# Tooltip per option, keyed by the name of its control attribute.
+_TIPS = {
+    "cGpRegistersParam": "A rebuilt variant often uses different registers for the same code. "
+    "Ticked registers match any register in that position.",
+    "cSRegistersParam": "Also let SP/BP positions match any register. Rarely needed: compilers "
+    "use the stack registers the same way across builds.",
+    "cFoldSameLow4bit": "Write a complete set of 16 alternatives as one nibble wildcard, e.g. 5?. "
+    "Shorter rule, same matches.",
+    "cFoldSameHigh4bit": "Write a complete set of 16 alternatives as one nibble wildcard, e.g. ?5. "
+    "Shorter rule, same matches.",
+    "cStripWildCards": "Drop wildcard bytes at the end of a pattern; they match anything anyway.",
+    "cBranchEncodingVariants": "A jump is encoded short or near depending on how far the target is. "
+    "Match both, so the rule survives code moving around.",
+    "cWeightedBlockVoting": "Function rules use only basic blocks with at least 8 fixed bytes and "
+    "need a majority of them. Fewer false positives and more variants matched.",
+    "cAtomGovernor": "YARA needs a few fixed bytes per pattern to scan quickly. If wildcards leave "
+    "none, hold the registers of one instruction fixed.",
+    "cRexOperandSizeFixed": "Stop a 64-bit operation from also matching its 32-bit form.",
+    "cStackDispSizeVariants": "A local variable's offset is stored in 1 or 4 bytes depending on the "
+    "frame size. Match both, so the rule survives a changed stack frame.",
+    "cInterInstructionGaps": "Tolerate padding or junk inserted between instructions. Makes rules "
+    "looser, so it is off by default.",
+    "cImmediateParam": "Match any value for every constant. Use when keys or sizes change between "
+    "variants; it removes many fixed bytes.",
+    "cSImmParam": "Match any value for constants added to or subtracted from SP/BP (the frame size).",
+    "cGpImmParam": "Match any value for constants used with a general-purpose register.",
+    "cSDisplacementParam": "Match any offset for local variables and stack arguments.",
+    "cGpDisplacementParam": "Match any offset from a general-purpose register, e.g. structure fields. "
+    "Field offsets are often characteristic, so this is off by default.",
+}
+
+
 class SettingsDialog:
     def __init__(self, version="0.1", extension=r"", extension_controls=None):
         self.version = version
@@ -58,7 +95,6 @@ class SettingsDialog:
         self.cRexOperandSizeFixed = _CheckControl()
         self.cStackDispSizeVariants = _CheckControl()
         self.cInterInstructionGaps = _CheckControl()
-        self.cTrackBasicBlockSequences = _CheckControl()
         self.cImmediateParam = _CheckControl()
         self.cGpImmParam = _CheckControl()
         self.cSImmParam = _CheckControl()
@@ -109,7 +145,7 @@ class SettingsDialog:
 
     def Execute(self):
         dialog = QtWidgets.QDialog()
-        dialog.setWindowTitle(f"Code pattern generator for IDA. v{self.version}")
+        dialog.setWindowTitle(f"YarG rule settings (v{self.version})")
         dialog.setModal(True)
         dialog.setSizeGripEnabled(True)
         dialog.resize(920, 760)
@@ -123,22 +159,23 @@ class SettingsDialog:
         content_layout.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop)
 
         self._checkbox_widgets = {}
+        self._control_names = {id(control): name for name, control in self._named_controls()}
         registers_group = self._registers_group()
         address_group, self._address_buttons = self._radio_group(
-            "Address",
+            "Absolute addresses",
             [
-                "Full address parametrisation",
-                "Parameterize first 3 bytes of address (32bit)",
-                "Parameterize first 2 bytes of address (32bit)",
+                "Wildcard the whole address",
+                "Keep the highest byte, wildcard the rest",
+                "Keep the two highest bytes, wildcard the rest",
             ],
             self.address_parameterization_mode,
         )
         offset_group, self._offset_buttons = self._radio_group(
-            "Code offset",
+            "Relative offsets (call and jump targets, RIP-relative data)",
             [
-                "Full offset parametrisation",
-                "Parameterize first 3 bytes of offset",
-                "Parameterize first 2 bytes of offset",
+                "Wildcard the whole offset",
+                "Keep the highest byte, wildcard the rest",
+                "Keep the two highest bytes, wildcard the rest",
             ],
             self.offset_parameterization_mode,
         )
@@ -147,32 +184,32 @@ class SettingsDialog:
             address_group,
             offset_group,
             self._checkbox_group(
-                "Pattern optimization",
+                "Pattern options",
                 [
-                    ("Alternatives with same low 4 bits are folding", self.cFoldSameLow4bit),
-                    ("Alternatives with same high 4 bits are folding", self.cFoldSameHigh4bit),
+                    ("Fold a full set of alternatives into X?", self.cFoldSameLow4bit),
+                    ("Fold a full set of alternatives into ?X", self.cFoldSameHigh4bit),
                     ("Strip trailing wildcards", self.cStripWildCards),
-                    ("Branch short/near encoding variants", self.cBranchEncodingVariants),
-                    ("Weighted block voting (strong blocks only)", self.cWeightedBlockVoting),
-                    ("Atom governor (keep a fixed-byte anchor per block)", self.cAtomGovernor),
-                    ("Hold REX.W fixed (operand-size precise)", self.cRexOperandSizeFixed),
-                    ("Stack-frame disp8/disp32 size variants", self.cStackDispSizeVariants),
-                    ("Inter-instruction gap wildcards (tolerate inserted NOPs/padding)", self.cInterInstructionGaps),
+                    ("Match both short and near branch encodings", self.cBranchEncodingVariants),
+                    ("Function rules: vote with strong blocks only", self.cWeightedBlockVoting),
+                    ("Keep a fixed-byte anchor in every block", self.cAtomGovernor),
+                    ("Keep the operand size fixed (REX.W)", self.cRexOperandSizeFixed),
+                    ("Match both 1-byte and 4-byte stack offsets", self.cStackDispSizeVariants),
+                    ("Allow up to 4 inserted bytes between instructions", self.cInterInstructionGaps),
                 ],
             ),
             self._checkbox_group(
-                "Immediate value",
+                "Constants",
                 [
-                    ("All constants parametrisation", self.cImmediateParam),
-                    ("SP/BP constants parametrisation", self.cSImmParam),
-                    ("GP registers constants parametrisation", self.cGpImmParam),
+                    ("Wildcard all constants", self.cImmediateParam),
+                    ("Wildcard constants used with stack registers", self.cSImmParam),
+                    ("Wildcard constants used with general-purpose registers", self.cGpImmParam),
                 ],
             ),
             self._checkbox_group(
-                "Displacement",
+                "Memory offsets",
                 [
-                    ("SP/BP displacement parametrisation", self.cSDisplacementParam),
-                    ("GP displacement parametrisation", self.cGpDisplacementParam),
+                    ("Wildcard stack-frame offsets, e.g. [rbp-8]", self.cSDisplacementParam),
+                    ("Wildcard offsets from other registers, e.g. [rax+10h]", self.cGpDisplacementParam),
                 ],
             ),
         ):
@@ -182,11 +219,11 @@ class SettingsDialog:
         scroll_area.setWidget(content)
         main_layout.addWidget(scroll_area)
 
-        buttons = QtWidgets.QDialogButtonBox(
-            QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel
-        )
+        standard = QtWidgets.QDialogButtonBox.StandardButton
+        buttons = QtWidgets.QDialogButtonBox(standard.Ok | standard.Cancel | standard.RestoreDefaults)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
+        buttons.button(standard.RestoreDefaults).clicked.connect(self._restore_defaults)
         main_layout.addWidget(buttons)
 
         self._apply_master(self.gp_chk_regs, self.cGpRegistersParam.checked)
@@ -240,15 +277,15 @@ class SettingsDialog:
     def _registers_group(self):
         group = QtWidgets.QGroupBox("Registers")
         layout = QtWidgets.QVBoxLayout(group)
-        gp_master = self._checkbox("GP registers parametrisation", self.cGpRegistersParam)
-        sp_master = self._checkbox("SP/BP registers parametrisation", self.cSRegistersParam)
+        gp_master = self._checkbox("Wildcard general-purpose registers", self.cGpRegistersParam)
+        sp_master = self._checkbox("Wildcard stack registers (SP/BP)", self.cSRegistersParam)
         gp_master.toggled.connect(lambda enabled: self._apply_master(self.gp_chk_regs, enabled))
         sp_master.toggled.connect(lambda enabled: self._apply_master(self.sp_chk_regs, enabled))
         layout.addWidget(gp_master)
         layout.addWidget(sp_master)
         layout.addWidget(
             self._selector_group(
-                "GP selector",
+                "General-purpose registers",
                 [
                     ("(E/R/H/L)AX", self.iAX),
                     ("(E/R/H/L)DX", self.iDX),
@@ -262,7 +299,7 @@ class SettingsDialog:
         )
         layout.addWidget(
             self._selector_group(
-                "GP64 selector",
+                "Extended registers (R8-R15)",
                 [
                     ("(R/D/W)R8", self.iR8),
                     ("(R/D/W)R9", self.iR9),
@@ -276,7 +313,9 @@ class SettingsDialog:
                 4,
             )
         )
-        layout.addWidget(self._selector_group("SP selector", [("(E/R/H/L)SP", self.iSP), ("(E/R/H/L)BP", self.iBP)], 2))
+        layout.addWidget(
+            self._selector_group("Stack registers", [("(E/R/H/L)SP", self.iSP), ("(E/R/H/L)BP", self.iBP)], 2)
+        )
         return group
 
     def _selector_group(self, title, controls, columns):
@@ -300,6 +339,7 @@ class SettingsDialog:
         for index, label in enumerate(labels):
             button = QtWidgets.QRadioButton(label)
             button.setChecked(index == checked_index)
+            button.setToolTip(_KEEP_HIGH_BYTES_TIP)
             layout.addWidget(button)
             buttons.append(button)
         return group, buttons
@@ -307,6 +347,7 @@ class SettingsDialog:
     def _checkbox(self, label, control):
         checkbox = QtWidgets.QCheckBox(label)
         checkbox.setChecked(control.checked)
+        checkbox.setToolTip(_TIPS.get(self._control_names[id(control)], ""))
         self._checkbox_widgets[id(control)] = checkbox
         return checkbox
 
@@ -321,7 +362,7 @@ class SettingsDialog:
                 widget.setChecked(bool(enabled))
 
     def _sync_from_widgets(self):
-        for control in self._all_controls():
+        for _, control in self._named_controls():
             if (widget := self._checkbox_widgets.get(id(control))) is not None:
                 control.checked = widget.isChecked()
         self.address_parameterization_mode = self._checked_button_index(self._address_buttons)
@@ -335,8 +376,21 @@ class SettingsDialog:
         for control, regs in self._sp_groups:
             self.fill_sp_collection_by_control_state(control, regs)
 
-    def _all_controls(self):
-        return [value for value in vars(self).values() if isinstance(value, _CheckControl)]
+    def _named_controls(self):
+        return [(name, value) for name, value in vars(self).items() if isinstance(value, _CheckControl)]
+
+    def _restore_defaults(self):
+        defaults = SettingsDialog()
+        defaults.set_default_check_box_values()
+        # Masters come first in attribute order, so their toggle handlers run before the registers are set.
+        for name, control in self._named_controls():
+            self._set_widget_checked(control, getattr(defaults, name).checked)
+        for buttons, mode in (
+            (self._address_buttons, defaults.address_parameterization_mode),
+            (self._offset_buttons, defaults.offset_parameterization_mode),
+        ):
+            for index, button in enumerate(buttons):
+                button.setChecked(index == mode)
 
     @staticmethod
     def _checked_button_index(buttons):

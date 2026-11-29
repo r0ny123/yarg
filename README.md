@@ -52,7 +52,7 @@ Let's consider that parts.
 
 The REX prefix stays literal unless a register field of the instruction is wildcarded. Each
 register-extension bit (R/X/B) varies only when the ModR/M, SIB or opcode register field it
-extends is wildcarded. With *Hold REX.W fixed* enabled, the operand-size bit (W) is held to
+extends is wildcarded. With *Keep the operand size fixed (REX.W)* enabled, the operand-size bit (W) is held to
 its observed value, so a 64-bit-operand instruction no longer matches its 32-bit-operand
 cousin; otherwise W varies together with the registers.
 
@@ -93,19 +93,19 @@ small range of addresses, some bytes can be fixed (last 2 or 1 byte).
 
 Beyond operand parameterization, YarG can emit alternative-but-equivalent encodings so a rule
 keeps matching the same code across different compilers, optimization levels, and code
-generators. Each is toggled in the settings dialog's *Pattern optimization* group:
+generators. Each is toggled in the settings dialog's *Pattern options* group:
 
-* **Branch short/near encoding variants** — `Jcc`/`JMP` emit both the short (rel8) and near
+* **Match both short and near branch encodings** — `Jcc`/`JMP` emit both the short (rel8) and near
   (rel16/32) forms, e.g. `( 75 ?? | 0F 85 ?? ?? ?? ?? )`, since compilers pick the form by
   target distance.
-* **Stack-frame disp8/disp32 size variants** — `[rsp/rbp ± disp]` accesses whose displacement
+* **Match both 1-byte and 4-byte stack offsets** — `[rsp/rbp ± disp]` accesses whose displacement
   is wildcarded match both the 1-byte and 4-byte displacement encodings.
-* **Hold REX.W fixed** — keep operand size pinned while register-extension bits vary (see the
+* **Keep the operand size fixed (REX.W)** — keep operand size pinned while register-extension bits vary (see the
   *Instruction prefix* note above).
-* **Atom governor** — ensures every generated block keeps a fixed-byte run YARA can use as a
+* **Keep a fixed-byte anchor in every block** — ensures every generated block keeps a fixed-byte run YARA can use as a
   scan atom, so heavily parameterized blocks stay fast to scan and still compile.
-* **Weighted block voting** — function rules require a majority of the *discriminating*
-  basic blocks, dropping boilerplate that would otherwise match everywhere.
+* **Function rules: vote with strong blocks only** — function rules keep the basic blocks with at least 8 fixed
+  bytes and require a majority of them, dropping boilerplate that would otherwise match everywhere.
 * **Inter-instruction gap wildcards** *(opt-in, off by default)* — insert a bounded `[0-4]`
   jump between instructions to tolerate inserted NOPs, padding, or minor code motion. Raises
   recall at the cost of precision, so enable it deliberately.

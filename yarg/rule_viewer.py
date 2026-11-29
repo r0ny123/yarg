@@ -27,7 +27,25 @@ class YaraRuleViewer(kw.PluginForm):
         editor.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
         editor.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont))
         layout.addWidget(editor)
+
+        buttons = QtWidgets.QHBoxLayout()
+        copy_button = QtWidgets.QPushButton("&Copy rule")
+        copy_button.setToolTip("Copy the whole rule to the clipboard")
+        copy_button.clicked.connect(lambda: QtWidgets.QApplication.clipboard().setText(self._rule_text))
+        save_button = QtWidgets.QPushButton("&Save as...")
+        save_button.setToolTip("Save the rule to a .yar file")
+        save_button.clicked.connect(self._save)
+        buttons.addWidget(copy_button)
+        buttons.addWidget(save_button)
+        buttons.addStretch(1)
+        layout.addLayout(buttons)
         self._parent.setLayout(layout)
+
+    def _save(self):
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self._parent, "Save YARA rule", "", "YARA rules (*.yar)")
+        if path:
+            with open(path, "w", encoding="utf-8") as rule_file:
+                rule_file.write(self._rule_text)
 
     def OnClose(self, form):
         with suppress(ValueError):

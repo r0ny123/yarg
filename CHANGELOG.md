@@ -6,7 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+- Every option in the settings dialog has a tooltip that says what it does and when to use it, and a "Restore Defaults" button resets the dialog.
+- The settings accepted for one rule are offered again for the next one in the same IDA session, instead of resetting to defaults every time.
+- The generated-rule tab has "Copy rule" and "Save as..." buttons.
+
 ### Changed
+- Settings dialog labels are plain language ("Wildcard general-purpose registers" instead of "GP registers parametrisation"); the options and their defaults are unchanged.
 - Weighted block voting now keeps the basic blocks with at least 8 fixed bytes and requires a majority of them, instead of nearly every block with a 2-byte run. On a benchmark of one program rebuilt with shifted layout, changed constants and changed stack frames, function rules matched 15 of 16 functions (previously 12) with no hits on about 1,900 unrelated binaries. Functions without such a block keep the previous strict threshold.
 - The atom governor now restores an instruction's registers and encoding variants but keeps its addresses, offsets and immediates masked. It used to relock the longest instruction to literal bytes, which was usually the one holding an address, so the block stopped matching once the binary's layout shifted. Literal bytes remain the last resort.
 - A wildcarded base register no longer includes the ModR/M and SIB escape encodings (`rm=100`, and `rm=101` or `base=101` with `mod=00`), which are not registers and change the instruction's length.

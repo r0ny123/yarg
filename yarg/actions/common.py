@@ -12,6 +12,10 @@ from ..utils import SettingsDialog, __ver_major__, __ver_minor__, get_bitness
 from ..yara_output import YaraOutputError
 
 
+# The settings last accepted in this IDA session, offered again on the next action.
+_settings: SettingsDialog | None = None
+
+
 class ActionAborted(Exception):
     """Stops an action; its message, if any, is shown to the user (none when the user cancelled)."""
 
@@ -62,10 +66,14 @@ def prepare() -> tuple[int, Cs, SettingsDialog]:
         raise ActionAborted("16-bit mode is unsupported")
     md = Cs(CS_ARCH_X86, CS_MODE_32 if bitness == 32 else CS_MODE_64)
     md.detail = True
-    settings = SettingsDialog(version=f"{__ver_major__}.{__ver_minor__}")
-    settings.set_default_check_box_values()
+    global _settings
+    settings = _settings
+    if settings is None:
+        settings = SettingsDialog(version=f"{__ver_major__}.{__ver_minor__}")
+        settings.set_default_check_box_values()
     if not settings.Execute():
         raise ActionAborted()
+    _settings = settings
     return bitness, md, settings
 
 
