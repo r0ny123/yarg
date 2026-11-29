@@ -5,11 +5,8 @@ from dataclasses import dataclass
 
 from capstone import *
 
-
-from capstone.x86_const import X86_OP_REG
-
 from .operand import OperandParameterizer
-from .utils import SettingsDialog, get_bitness, dbg_print, TEMPLATE_SYMBOL, is_gp_reg, is_stack_reg
+from .utils import SettingsDialog, get_bitness, dbg_print, TEMPLATE_SYMBOL
 from .yara_output import YaraInstructionComment, pattern_atom_ok
 
 
@@ -143,136 +140,6 @@ def _short_jcc_from_near(near_second_opcode: int) -> str:
     return f"{0x70 + (near_second_opcode - 0x80):02X}"
 
 
-# Opcode-to-ModRM-reg-digit mapping for the ALU accumulator short forms.
-# The digit encodes the operation in the ModRM reg field: ADD=0 OR=1 ADC=2 SBB=3 AND=4 SUB=5 XOR=6 CMP=7.
-_ACCUM_8BIT_OPCODE_DIGIT: dict[int, int] = {
-    0x04: 0,  # ADD AL, imm8
-    0x0C: 1,  # OR  AL, imm8
-    0x14: 2,  # ADC AL, imm8
-    0x1C: 3,  # SBB AL, imm8
-    0x24: 4,  # AND AL, imm8
-    0x2C: 5,  # SUB AL, imm8
-    0x34: 6,  # XOR AL, imm8
-    0x3C: 7,  # CMP AL, imm8
-}
-_ACCUM_ZBIT_OPCODE_DIGIT: dict[int, int] = {
-    0x05: 0,  # ADD eAX/rAX, imm(z)
-    0x0D: 1,  # OR  eAX/rAX, imm(z)
-    0x15: 2,  # ADC eAX/rAX, imm(z)
-    0x1D: 3,  # SBB eAX/rAX, imm(z)
-    0x25: 4,  # AND eAX/rAX, imm(z)
-    0x2D: 5,  # SUB eAX/rAX, imm(z)
-    0x35: 6,  # XOR eAX/rAX, imm(z)
-    0x3D: 7,  # CMP eAX/rAX, imm(z)
-}
-
-
-def _accum_imm_template(instr, settings: SettingsDialog, width: int) -> str:
-    """Build the immediate template for an accumulator short-form instruction.
-
-    When ``width`` equals ``instr.imm_size`` this simply delegates to
-    ``OperandParameterizer.parameterize_imm``. When ``width`` is 1 (the sign-extended
-    imm8 form inside the 83-group) and parameterization is active, a single ``??`` is
-    returned; otherwise the low byte of the immediate is emitted as a literal hex pair.
-    """
-    if width == instr.imm_size:
-        return OperandParameterizer(instr).parameterize_imm(settings)
-
-    # width == 1, alternate (83) sign-extended form: use the low byte of the immediate.
-    imm_offset = instr.imm_offset
-    imm_data = instr.bytes[imm_offset : imm_offset + instr.imm_size]
-    # Check whether imm is wildcarded by the caller's settings.
-    if settings.cImmediateParam.checked:
-        return f"{TEMPLATE_SYMBOL}{TEMPLATE_SYMBOL}"
-    # Check GP or SP parameterization: for the accumulator short form there is no ModRM
-    # reg/rm field, so we check the actual register operand from capstone's operand list.
-    for op in instr.operands:
-        if op.type == X86_OP_REG:
-            if is_stack_reg(op.reg) and settings.cSImmParam.checked:
-                return f"{TEMPLATE_SYMBOL}{TEMPLATE_SYMBOL}"
-            if is_gp_reg(op.reg) and settings.cGpImmParam.checked:
-                return f"{TEMPLATE_SYMBOL}{TEMPLATE_SYMBOL}"
-    # Literal: the low byte of the full immediate.
-    return f"{imm_data[0]:02X}"
-
-
-def _with_accum_variant(instr, native_opcode: str, settings: SettingsDialog, db=None) -> str:
-    """Emit an accumulator short-form encoding paired with its generic ModRM alternate(s).
-
-    For 8-bit forms (AL, imm8) the single alternate is ``80 /digit imm8``.
-    For z-bit forms (eAX/rAX, imm(z)) two alternates are emitted:
-      - ``81 /digit imm(z)``  (always)
-      - ``83 /digit imm8``    (only when the immediate fits in a signed int8)
-    TEST (A8/A9) maps to F6/F7 /0 instead of 80/81 and has no 83 form.
-
-    If any alternate cannot be constructed safely, the native single encoding is returned
-    (invariant preserved). If the setting is off, the native single encoding with the
-    immediate appended is returned.
-    """
-    # Build the immediate template first — needed both for the native-only and alternation paths.
-    try:
-        op_param = OperandParameterizer(instr, db=db)
-        imm_t = op_param.parameterize_imm(settings)
-    except Exception:
-        # Fall back to the literal bytes; the caller's _finalize_instr_template will validate.
-        imm_offset = instr.imm_offset
-        imm_data = instr.bytes[imm_offset : imm_offset + instr.imm_size]
-        imm_t = imm_data.hex().upper()
-
-    dw_opcode = unpack("<I", bytes(instr.opcode))[0]
-    native = native_opcode + imm_t
-
-    if not settings.cAccumulatorEncodingVariants.checked:
-        return native
-
-    # --- 8-bit forms (AL, imm8) ---
-    if dw_opcode in _ACCUM_8BIT_OPCODE_DIGIT:
-        digit = _ACCUM_8BIT_OPCODE_DIGIT[dw_opcode]
-        modrm = 0xC0 | (digit << 3)
-        alt = f"80{modrm:02X}{imm_t}"
-        return f"({native}|{alt})"
-
-    # TEST AL, imm8 (A8) -> generic F6 /0 (ModRM C0)
-    if dw_opcode == 0xA8:
-        alt = f"F6C0{imm_t}"
-        return f"({native}|{alt})"
-
-    # --- z-bit forms (eAX/rAX, imm(z)) ---
-    if dw_opcode in _ACCUM_ZBIT_OPCODE_DIGIT:
-        digit = _ACCUM_ZBIT_OPCODE_DIGIT[dw_opcode]
-        modrm = 0xC0 | (digit << 3)
-        alt81 = f"81{modrm:02X}{imm_t}"
-        alts = [native, alt81]
-
-        # Sign-extended imm8 form (83-group): only when value fits in signed int8.
-        # Use the raw immediate value; capstone sign-extends to int64 for signed imms.
-        imm_offset = instr.imm_offset
-        imm_data = instr.bytes[imm_offset : imm_offset + instr.imm_size]
-        if imm_data:
-            raw_val = int.from_bytes(imm_data, "little")
-            # Treat as signed (two's complement for the native width).
-            signed_val = raw_val if raw_val < (1 << (instr.imm_size * 8 - 1)) else raw_val - (1 << (instr.imm_size * 8))
-            include_83 = -128 <= signed_val <= 127
-            if not include_83 and settings.cImmediateParam.checked:
-                # Immediate is wildcarded: we can't rule out a value that fits int8 at
-                # runtime, so always include the 83 form for correctness.
-                include_83 = True
-            if include_83:
-                imm8_t = _accum_imm_template(instr, settings, 1)
-                alt83 = f"83{modrm:02X}{imm8_t}"
-                alts.append(alt83)
-
-        return "(" + "|".join(alts) + ")"
-
-    # TEST eAX/rAX, imm(z) (A9) -> generic F7 /0 (ModRM C0); no 83 form.
-    if dw_opcode == 0xA9:
-        alt = f"F7C0{imm_t}"
-        return f"({native}|{alt})"
-
-    # Unrecognised opcode in this path: return the native (opcode + imm) string.
-    return native
-
-
 def _with_branch_variant(native: str, alternate: str, settings: SettingsDialog, has_legacy_prefix: bool) -> str:
     """Pair an encoding with its short<->near counterpart as a lossless YARA alternation.
 
@@ -292,28 +159,29 @@ def _with_branch_variant(native: str, alternate: str, settings: SettingsDialog, 
     return f"({native}|{alternate})"
 
 
-def _rex_template(rex: int, settings: SettingsDialog) -> str:
-    """Build the REX-byte template, optionally pinning REX.W to its observed value.
+def _opcode_embeds_register(dw_opcode: int) -> bool:
+    """Whether the opcode carries a register in its low 3 bits (PUSH/POP/XCHG/MOV +r), extended by REX.B."""
+    return 0x50 <= dw_opcode < 0x60 or 0x91 <= dw_opcode < 0x98 or 0xB0 <= dw_opcode < 0xC0
 
-    The REX high nibble is always 4 (the fixed REX signature). The low nibble is ``W R X B``.
-    By default we wildcard the whole low nibble (``4?``), which generalizes across the
-    register-extension bits R/X/B *and* the operand-size bit W -- so ``4?`` conflates a
-    64-bit-operand (W=1) instruction with its 32-bit-operand (W=0) cousin.
 
-    When ``cRexOperandSizeFixed`` is on we keep R/X/B free (8 combinations) but hold W fixed
-    to its observed value. YARA hex alternatives are whole bytes (a bare nibble is not a valid
-    token), so we enumerate the eight concrete REX bytes whose W bit matches the observed one:
-    W=1 -> ``(48|49|4A|4B|4C|4D|4E|4F)``, W=0 -> ``(40|41|42|43|44|45|46|47)``. This never
-    reduces recall across compiler/optimization variation (W tracks source operand size, not
-    codegen choice); it only stops matching the operand-size cousin.
+def _rex_template(rex: int, free_bits: int, settings: SettingsDialog) -> str:
+    """Build the REX-byte template, leaving variable only what the rest of the instruction varies.
+
+    ``free_bits`` is the REX low-nibble mask (``R``=4, ``X``=2, ``B``=1) of extension bits whose
+    register field is wildcarded. With none, the byte is literal: freeing an extension bit next
+    to a fixed register field would only admit a different register. REX.W follows the
+    registers unless ``cRexOperandSizeFixed`` pins it, which stops the pattern matching the
+    32-bit-operand cousin of a 64-bit-operand instruction. YARA alternatives are whole bytes,
+    so a partial nibble is enumerated.
     """
-    high = rex >> 4
+    if not free_bits:
+        return f"{rex:02X}"
     if not settings.cRexOperandSizeFixed.checked:
-        return f"{high:1X}{TEMPLATE_SYMBOL}"
-    w = (rex >> 3) & 1
-    low_values = range(8, 16) if w else range(0, 8)
-    base = high << 4
-    return "(" + "|".join(f"{base | low:02X}" for low in low_values) + ")"
+        free_bits |= 8
+    if free_bits == 0xF:
+        return f"4{TEMPLATE_SYMBOL}"
+    fixed = ~free_bits & 0xF
+    return "(" + "|".join(f"{value:02X}" for value in range(0x40, 0x50) if (value ^ rex) & fixed == 0) + ")"
 
 
 def format_debug_table(headers, row) -> str:
@@ -379,16 +247,7 @@ def special_templates(
         native = "E9" + _offset_body(instr, settings.offset_parameterization_mode)
         return _with_branch_variant(native, "EB??", settings, has_legacy_prefix)
 
-    # Accumulator short-form ALU/TEST instructions (04..3D, A8/A9):
-    # emit the native opcode string and let _with_accum_variant append the immediate and
-    # any alternate(s). The opcode is a single literal byte here.
-    if dw_opcode in _ACCUM_8BIT_OPCODE_DIGIT or dw_opcode == 0xA8:
-        native_opcode = f"{dw_opcode:02X}"
-        return _with_accum_variant(instr, native_opcode, settings, db=db)
-
-    if dw_opcode in _ACCUM_ZBIT_OPCODE_DIGIT or dw_opcode == 0xA9:
-        native_opcode = f"{dw_opcode:02X}"
-        return _with_accum_variant(instr, native_opcode, settings, db=db)
+    return None
 
 
 def create_pattern_from_code(md: Cs, code: bytes, addr: int, settings: SettingsDialog, db=None) -> PatternResult:
@@ -423,24 +282,18 @@ def create_pattern_from_code(md: Cs, code: bytes, addr: int, settings: SettingsD
 
         legacy_prefix = "".join([f"{instr_data[x]:02X}" for x in range(number_of_prefixes)])
 
-        instr_template += legacy_prefix
         instr_template_verb[0].append(legacy_prefix)
 
-        # Bits [7;4] are invariant for any instructions
-        # Bits [3;0] can change in similar instructions
-        rex_template = ""
-
-        if get_bitness() == 64 and instr.rex:
-            rex_template += _rex_template(instr.rex, settings)
-
-        instr_template += rex_template
-        instr_template_verb[0].append(rex_template)
+        has_rex = get_bitness() == 64 and instr.rex
 
         dw_opcode = unpack("<I", bytes(instr.opcode))[0]
 
         opcode_tempalte = special_templates(instr, dw_opcode, settings, db=db, has_legacy_prefix=number_of_prefixes > 0)
         if opcode_tempalte:
-            instr_template += opcode_tempalte
+            rex_template = ""
+            if has_rex:
+                rex_template = _rex_template(instr.rex, int(_opcode_embeds_register(dw_opcode)), settings)
+            instr_template = legacy_prefix + rex_template + opcode_tempalte
             finalized, fell_back = _finalize_instr_template(instr_template, instr_data)
             parts.append((finalized, instr_data))
             fallback_count += fell_back
@@ -480,15 +333,10 @@ def create_pattern_from_code(md: Cs, code: bytes, addr: int, settings: SettingsD
 
         instr_template_verb[0].append(disp_template)
 
-        # The native modrm/sib/disp tail always matches the source bytes. For a stack-frame
-        # memory access a compiler may pick disp8 (mod=01) or disp32 (mod=10) for the same
-        # source; emit both as a whole-tail alternation when enabled. The flip changes length
-        # and the ModRM mod bits, so it cannot be a field wildcard. If the alternate cannot be
-        # built safely the native single encoding is kept (invariant preserved).
         mem_tail = modrm_template + sib_template + disp_template
         if settings.cStackDispSizeVariants.checked:
-            alternate_tail = op_param.stack_disp_size_variant(modrm_template, sib_template, disp_template, settings)
-            if alternate_tail is not None and alternate_tail != mem_tail:
+            alternate_tail = op_param.stack_disp_size_variant(sib_template, settings)
+            if alternate_tail is not None:
                 mem_tail = f"({mem_tail}|{alternate_tail})"
 
         instr_template += mem_tail
@@ -503,6 +351,10 @@ def create_pattern_from_code(md: Cs, code: bytes, addr: int, settings: SettingsD
 
         instr_template += imm_template
         instr_template_verb[0].append(imm_template)
+
+        rex_template = _rex_template(instr.rex, op_param.rex_free_bits(settings), settings) if has_rex else ""
+        instr_template_verb[0].insert(1, rex_template)
+        instr_template = legacy_prefix + rex_template + instr_template
 
         dbg_print(f"{instr.address:08X}: {instr_template}")
         dbg_print(format_debug_table(instr_template_verb_hdr, instr_template_verb[0]))

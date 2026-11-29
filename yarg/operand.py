@@ -1,4 +1,5 @@
 from binascii import hexlify
+from dataclasses import replace
 
 from .ida_domain_bridge import has_xrefs_to
 from .encoding import ModRm, Sib, Displacement
@@ -63,12 +64,8 @@ class OperandParameterizer:
 
         self.locator = OperandLocator(instr, self.modrm, self.sib, self.disp)
 
-    def parameterize_modrm_byte(self, settings: SettingsDialog) -> str:
-        """
-        Parameterize Mod R/M byte
-        :param settings: Settings instance
-        :return: (str) Parameterized pattern of the Mod R/M byte
-        """
+    def _modrm_rotation(self, settings: SettingsDialog) -> tuple[int, int]:
+        """Whether the ModR/M reg and rm register fields are wildcarded, as ``(reg, rm)`` flags."""
         assert self.modrm is not None
         i = 0
         reg_op = self.locator.locate(OPERAND_MODRM_REG)
@@ -100,24 +97,20 @@ class OperandParameterizer:
             if is_gp_reg(rm_op.mem.base) and settings.cGpRegistersParam.checked and rm_op.mem.base in settings.gp_regs:
                 j = 1
 
-        # The following code are using a special matrix (2X2) to resolve a operation applied to Mod R/M
-        # You can read i and j as "We spin a value of R/M if value of j true"
-        # and "We spin a value of Reg if value of i true"
-        return self.modrm.parameterize(i, j, settings)
+        return i, j
 
-    def parameterize_sib_byte(self, settings: SettingsDialog):
+    def parameterize_modrm_byte(self, settings: SettingsDialog) -> str:
         """
-        Parameterize Scale/Index/Base byte
+        Parameterize Mod R/M byte
         :param settings: Settings instance
-        :return: (str) Parameterized pattern of the SIB byte
+        :return: (str) Parameterized pattern of the Mod R/M byte
         """
+        assert self.modrm is not None
+        return self.modrm.parameterize(*self._modrm_rotation(settings), settings)
+
+    def _sib_rotation(self, sib_op, settings: SettingsDialog) -> tuple[int, int]:
+        """Whether the SIB index and base register fields are wildcarded, as ``(index, base)`` flags."""
         assert self.sib is not None
-        sib_op = self.locator.locate(OPERAND_SIB)
-
-        if sib_op is None:
-            print(f"[!] {self._instr.address:08X}: Match operands to Sib data failed! Used default template")
-            return f"{TEMPLATE_SYMBOL}{TEMPLATE_SYMBOL}"
-
         j = 0
         if (
             self.sib.is_mem_with_base_reg()
@@ -152,8 +145,35 @@ class OperandParameterizer:
         ):
             i = 1
 
-        # i, j means the same things as for Mod R/M
-        return self.sib.parameterize(i, j, settings)
+        return i, j
+
+    def parameterize_sib_byte(self, settings: SettingsDialog):
+        """
+        Parameterize Scale/Index/Base byte
+        :param settings: Settings instance
+        :return: (str) Parameterized pattern of the SIB byte
+        """
+        assert self.sib is not None
+        sib_op = self.locator.locate(OPERAND_SIB)
+
+        if sib_op is None:
+            print(f"[!] {self._instr.address:08X}: Match operands to Sib data failed! Used default template")
+            return f"{TEMPLATE_SYMBOL}{TEMPLATE_SYMBOL}"
+
+        return self.sib.parameterize(*self._sib_rotation(sib_op, settings), settings)
+
+    def rex_free_bits(self, settings: SettingsDialog) -> int:
+        """REX.R/X/B bits (as a REX low-nibble mask) whose ModR/M or SIB register field is wildcarded."""
+        bits = 0
+        if self.modrm is not None:
+            rotate_reg, rotate_rm = self._modrm_rotation(settings)
+            bits |= rotate_reg << 2 | rotate_rm
+        if self.sib is not None:
+            sib_op = self.locator.locate(OPERAND_SIB)
+            # An unlocated SIB operand is emitted as a full-byte wildcard.
+            rotate_index, rotate_base = self._sib_rotation(sib_op, settings) if sib_op else (1, 1)
+            bits |= rotate_index << 1 | rotate_base
+        return bits
 
     def parameterize_disp(self, settings: SettingsDialog):
         """
@@ -229,51 +249,19 @@ class OperandParameterizer:
         # instr.disp_size, so a bogus size reported by the disassembler cannot leak in here.
         return self.disp.data.hex().upper()
 
-    def _disp_template_for(self, disp: "Displacement", modrm: "ModRm", sib: "Sib | None", settings: SettingsDialog):
-        """Render the displacement template for a hypothetical (flipped-mod) memory operand.
+    def stack_disp_size_variant(self, sib_t: str, settings: SettingsDialog) -> str | None:
+        """Alternate disp8<->disp32 ``modrm+sib+disp`` tail for a wildcarded stack-frame displacement.
 
-        Mirrors the stack/GP-base branches of ``parameterize_disp`` for a synthetic
-        ``Displacement``/``ModRm`` pair, so the alternate disp8<->disp32 encoding respects the
-        very same wildcarding the native form got. Only the stack/GP base-register cases are
-        reachable here (the caller gates on a stack base), so address/RIP/no-base paths are
-        intentionally not reproduced.
+        A frame that grows or shrinks across builds moves a slot between the disp8 (mod=01) and
+        disp32 (mod=10) encodings. That changes the ModR/M mod bits and the length, so it needs a
+        whole-tail alternation. Returns ``None`` unless the base is a stack register and its
+        displacement is wildcarded: a literal displacement has exactly one canonical size.
         """
-        rm_op = self.locator.locate(OPERAND_MODRM_RM)
-        sib_op = self.locator.locate(OPERAND_SIB)
-
-        if rm_op and modrm.is_mem_with_rm_base_reg_and_disp() and is_gp_reg(rm_op.mem.base):
-            if settings.cGpDisplacementParam.checked:
-                return disp.parameterize_default(settings)
-        if rm_op and modrm.is_mem_with_rm_base_reg_and_disp() and is_stack_reg(rm_op.mem.base):
-            if settings.cSDisplacementParam.checked:
-                return disp.parameterize_default(settings)
-        if sib_op and modrm.is_mem_with_sib_and_disp() and is_gp_reg(sib_op.mem.base):
-            if settings.cGpDisplacementParam.checked:
-                return disp.parameterize_default(settings)
-        if sib_op and modrm.is_mem_with_sib_and_disp() and is_stack_reg(sib_op.mem.base):
-            if settings.cSDisplacementParam.checked:
-                return disp.parameterize_default(settings)
-
-        return disp.data.hex().upper()
-
-    def stack_disp_size_variant(self, native_modrm_t: str, sib_t: str, native_disp_t: str, settings: SettingsDialog):
-        """Build the alternate disp8<->disp32 encoding tail for a stack-frame memory operand.
-
-        A compiler may encode the same frame access with a 1-byte (disp8, ModRM mod=01) or
-        4-byte (disp32, ModRM mod=10) displacement. This flips the ModRM mod bits *and* changes
-        length, so it is emitted as a whole-instruction-tail alternation, not a field wildcard.
-
-        Returns the alternate tail string ``modrm+sib+disp`` (same prefix/REX/opcode/reg bits,
-        flipped mod, unchanged SIB, resized displacement), or ``None`` when the instruction is
-        not a transformable stack-frame access (no displacement, non-stack base, or a disp32
-        whose signed value does not fit in an int8 so no disp8 alternate exists).
-        """
-        if self.modrm is None or self.disp is None:
+        if self.modrm is None or self.disp is None or self.modrm.mod not in (1, 2):
             return None
-        if self.modrm.mod not in (1, 2):
+        if not settings.cSDisplacementParam.checked:
             return None
 
-        # Identify a stack base, either a direct rm base (rbp/ebp) or a SIB base (rsp/esp/rbp/ebp).
         rm_op = self.locator.locate(OPERAND_MODRM_RM)
         sib_op = self.locator.locate(OPERAND_SIB)
 
@@ -290,58 +278,10 @@ class OperandParameterizer:
         if not (is_stack_rm_base or is_stack_sib_base):
             return None
 
-        if self.modrm.mod == 1:
-            # disp8 source -> sign-extend to a 4-byte disp32 alternate (mod=10). Always valid.
-            new_mod = 2
-            value = self.disp.disp
-            new_data = (value & 0xFFFFFFFF).to_bytes(4, "little")
-        else:
-            # disp32 source -> emit a disp8 alternate (mod=01) only if it fits in a signed byte.
-            if not (-128 <= self.disp.disp <= 127):
-                return None
-            new_mod = 1
-            value = self.disp.disp
-            new_data = (value & 0xFF).to_bytes(1, "little")
-
-        alt_modrm = ModRm(
-            mod=new_mod,
-            reg=self.modrm.reg,
-            rm=self.modrm.rm,
-            reg_ext=self.modrm.reg_ext,
-            rm_ext=self.modrm.rm_ext,
-        )
-        alt_sib = None
-        if self.sib is not None:
-            alt_sib = Sib(
-                mod=new_mod,
-                scale=self.sib.scale,
-                index=self.sib.index,
-                base=self.sib.base,
-                index_ext=self.sib.index_ext,
-                base_ext=self.sib.base_ext,
-            )
-        alt_disp = Displacement(
-            disp=value,
-            offset=self.disp.offset,
-            size=len(new_data),
-            data=new_data,
-            modrm=alt_modrm,
-            sib=alt_sib,
-        )
-
-        # Recompute the ModRM template under the flipped mod, preserving the native reg/rm
-        # parameterization. parameterize_modrm_byte's i/j choice is mod-independent, so the
-        # same rotation applies; only the literal mod bits differ.
-        alt_op_modrm = self.modrm
-        self.modrm = alt_modrm
-        try:
-            alt_modrm_t = self.parameterize_modrm_byte(settings)
-        finally:
-            self.modrm = alt_op_modrm
-
-        alt_disp_t = self._disp_template_for(alt_disp, alt_modrm, alt_sib, settings)
-
-        return alt_modrm_t + sib_t + alt_disp_t
+        alt_modrm = replace(self.modrm, mod=3 - self.modrm.mod)
+        alt_disp_size = 4 if alt_modrm.mod == 2 else 1
+        alt_modrm_t = alt_modrm.parameterize(*self._modrm_rotation(settings), settings)
+        return alt_modrm_t + sib_t + f"{TEMPLATE_SYMBOL}{TEMPLATE_SYMBOL}" * alt_disp_size
 
     def parameterize_imm(self, settings: SettingsDialog):
         """

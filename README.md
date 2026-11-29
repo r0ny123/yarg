@@ -50,9 +50,11 @@ Let's consider that parts.
 
 #### Instruction prefix
 
-The REX prefix is parameterized as **4?** by default. With *Hold REX.W fixed* enabled, the
-operand-size bit (W) is held to its observed value while only the register-extension bits
-(R/X/B) vary, so a 64-bit-operand instruction no longer matches its 32-bit-operand cousin.
+The REX prefix stays literal unless a register field of the instruction is wildcarded. Each
+register-extension bit (R/X/B) varies only when the ModR/M, SIB or opcode register field it
+extends is wildcarded. With *Hold REX.W fixed* enabled, the operand-size bit (W) is held to
+its observed value, so a 64-bit-operand instruction no longer matches its 32-bit-operand
+cousin; otherwise W varies together with the registers.
 
 #### Mod R/M
 
@@ -96,11 +98,8 @@ generators. Each is toggled in the settings dialog's *Pattern optimization* grou
 * **Branch short/near encoding variants** — `Jcc`/`JMP` emit both the short (rel8) and near
   (rel16/32) forms, e.g. `( 75 ?? | 0F 85 ?? ?? ?? ?? )`, since compilers pick the form by
   target distance.
-* **Accumulator encoding variants** — `op eAX/AL, imm` ALU/`TEST` instructions emit the
-  accumulator short form, the generic `/r` form, and the sign-extended `83 /r` form, e.g.
-  `add eax, 0x10` → `( 05 10 00 00 00 | 81 C0 10 00 00 00 | 83 C0 10 )`.
-* **Stack-frame disp8/disp32 size variants** — `[rsp/rbp ± disp]` accesses match both the
-  1-byte and 4-byte displacement encodings.
+* **Stack-frame disp8/disp32 size variants** — `[rsp/rbp ± disp]` accesses whose displacement
+  is wildcarded match both the 1-byte and 4-byte displacement encodings.
 * **Hold REX.W fixed** — keep operand size pinned while register-extension bits vary (see the
   *Instruction prefix* note above).
 * **Atom governor** — ensures every generated block keeps a fixed-byte run YARA can use as a
