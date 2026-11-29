@@ -284,3 +284,37 @@ def test_unweighted_voting_is_the_default_and_keeps_every_block():
     assert "$code_at_00401010" in rule
     assert "2 of ($code_at_*)" in rule
     yara_x.compile(rule)
+
+
+# --- one instruction per line ---------------------------------------------------------------
+
+
+def _templated(*rows):
+    return [
+        YaraInstructionComment(0x401000 + i, "", disassembly, template)
+        for i, (template, disassembly) in enumerate(rows)
+    ]
+
+
+def test_string_is_laid_out_one_instruction_per_line_when_templates_add_up():
+    annotations = _templated(
+        ("558BEC", "push ebp; mov ebp, esp"), ("[0-4](74??|0F84????????)", "je 0x401020"), ("", "nop")
+    )
+    rule = build_code_rule(0x401000, "558BEC[0-4](74??|0F84????????)", annotations, 32, "code_at_", "block")
+
+    lines = [line.strip() for line in rule.splitlines()]
+    assert any(line.startswith("55 8B EC") and line.endswith("// push ebp; mov ebp, esp") for line in lines)
+    assert any(
+        line.startswith("[0-4] (74 ?? | 0F 84 ?? ?? ?? ??)") and line.endswith("// je 0x401020") for line in lines
+    )
+    assert "// nop" in rule  # a fully stripped instruction keeps its comment line
+    assert "/*" not in rule
+    yara_x.compile(rule)
+
+
+def test_string_falls_back_to_one_line_when_templates_do_not_add_up():
+    annotations = _templated(("558B", "push ebp"), ("EC", "mov ebp, esp"))
+    rule = build_code_rule(0x401000, "558BECC3", annotations, 32, "code_at_", "block")
+
+    assert "{ 55 8B EC C3 }" in rule
+    assert "/*" in rule

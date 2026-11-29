@@ -1,6 +1,6 @@
 import re
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from struct import unpack
 
 from capstone import Cs
@@ -263,4 +263,8 @@ def create_pattern_from_code(md: Cs, code: bytes, addr: int, settings: SettingsD
 
     # yara-x rejects a jump at either end of a pattern, so gaps go between instructions only.
     separator = f"[0-{INTER_INSTRUCTION_GAP}]" if settings.cInterInstructionGaps.checked else ""
+    annotations = [
+        replace(annotation, template=(separator if index else "") + template)
+        for index, (annotation, template) in enumerate(zip(annotations, templates))
+    ]
     return PatternResult(pattern=separator.join(templates), annotations=annotations)

@@ -509,6 +509,16 @@ def test_gapped_rule_compiles_via_yara_x():
     assert "test_gap_rule" in rule
 
 
+def test_annotation_templates_add_up_to_the_pattern():
+    code = b"\x55\x8b\xec\x74\x05\x8b\x45\x08\xc3"
+    for gaps in (False, True):
+        md = Cs(CS_ARCH_X86, CS_MODE_32)
+        md.detail = True
+        _set_bitness(32)
+        result = create_pattern_from_code(md, code, 0x401000, _gap_settings(gaps=gaps))
+        assert "".join(annotation.template for annotation in result.annotations) == result.pattern
+
+
 def test_gap_default_is_off_in_set_default():
     # set_default_check_box_values() must NOT enable cInterInstructionGaps (opt-in only).
     s = SettingsDialog()

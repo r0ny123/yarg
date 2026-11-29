@@ -1,5 +1,7 @@
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 
 import ida_bytes
 import ida_kernwin as kw
@@ -14,6 +16,9 @@ from ..yara_output import YaraOutputError
 
 # The settings last accepted in this IDA session, offered again on the next action.
 _settings: SettingsDialog | None = None
+
+
+_TRAILING_WILDCARDS_RE = re.compile(r"(\?\?|\[\d+-\d+\])+$")
 
 
 class ActionAborted(Exception):
@@ -79,8 +84,14 @@ def prepare() -> tuple[int, Cs, SettingsDialog]:
 
 def generate_pattern(md: Cs, code: bytes, ea: int, settings: SettingsDialog, db) -> tuple[str, list]:
     result = create_pattern_from_code(md, code, ea, settings, db=db)
-    pattern = result.pattern
-    if settings.cStripWildCards.checked:
-        while pattern.endswith("??"):
-            pattern = pattern[:-2]
-    return pattern, result.annotations
+    if not settings.cStripWildCards.checked:
+        return result.pattern, result.annotations
+
+    # A trailing jump is stripped too: yara-x rejects a pattern that ends in one.
+    pattern = _TRAILING_WILDCARDS_RE.sub("", result.pattern)
+    annotations = []
+    kept = len(pattern)
+    for annotation in result.annotations:
+        annotations.append(replace(annotation, template=annotation.template[: max(kept, 0)]))
+        kept -= len(annotation.template)
+    return pattern, annotations

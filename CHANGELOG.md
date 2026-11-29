@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Added
+- Hex strings are laid out one instruction per line with the disassembly as a trailing comment, instead of one long line under a separate comment block.
 - `benchmarks/variant_bench.py`: builds a C corpus several ways and reports how many function rules from the base build still match each rebuild, and how many unrelated files they hit. `--sample FILE` checks that every function of a real binary yields a rule that compiles and matches it.
 - An integration test that runs the benchmark against a real IDA database through idalib; it is skipped where idalib is not installed.
 - Creating a function rule now warns when no basic block has 8 or more fixed bytes. Such a rule is generic: on a real sample, the one function in 40 without a strong block matched 1,029 of 1,654 unrelated files, while the other 39 matched none.
@@ -27,6 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Internal cleanup of the pattern engine with no change in generated patterns: explicit imports, one shared helper for "wildcard all but the last N bytes", and removal of the unused debug-print machinery and unused ModR/M/SIB predicates.
 
 ### Fixed
+- Stripping trailing wildcards could leave a pattern ending in a jump token, which yara-x rejects; the trailing jump is stripped as well.
 - A 32-bit displacement after a `66` prefix (for example `movdqa xmm3, [rip+…]`) was read as 2 bytes, so the instruction fell back to literal bytes and its address was never masked. The displacement is now taken from the instruction layout rather than the disassembler's size field.
 - The plugin manifest declared `idaVersions` as the deprecated list `["9.3"]`, which the Hex-Rays plugin manager reads as exactly 9.3, so the plugin was not offered on IDA 9.4 or 9.5. It is now the version spec `>=9.3`.
 - With no selection, "create rule from selection" reported "Selected range read failed" for an invalid address instead of "Selected range is invalid": the success flag of `read_range_selection` was ignored.

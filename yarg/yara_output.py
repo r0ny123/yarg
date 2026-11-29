@@ -22,6 +22,8 @@ class YaraInstructionComment:
     ea: int
     raw_bytes: str
     disassembly: str
+    # This instruction's share of the hex pattern, including a leading jump token.
+    template: str = ""
 
 
 @dataclass(frozen=True)
@@ -118,12 +120,30 @@ def render_instruction_comments(annotations: Sequence[YaraInstructionComment]) -
     return "\n".join(lines)
 
 
+_HEX_TOKEN_RE = re.compile(r"\[\d+-\d+\]|[()|]|[0-9A-Fa-f?]{2}")
+
+
+def _instruction_rows(pattern: YaraBytePattern) -> str | None:
+    """The pattern body as one instruction per line with its disassembly, if the templates add up to it."""
+    annotations = pattern.annotations
+    if not annotations or "".join(annotation.template for annotation in annotations) != pattern.pattern.strip():
+        return None
+    return "\n".join(
+        f"      {' '.join(_HEX_TOKEN_RE.findall(annotation.template))}  // {_safe_comment_text(str(annotation.disassembly))}"
+        for annotation in annotations
+    )
+
+
 def render_byte_string(pattern: YaraBytePattern) -> str:
     name = sanitize_string_identifier(pattern.name, "pattern")
     byte_pattern = pattern.pattern.strip()
 
     if not byte_pattern:
         raise YaraOutputError(f"YARA string {name} has an empty byte pattern")
+
+    rows = _instruction_rows(pattern)
+    if rows is not None:
+        return f"    {name} = {{\n{rows}\n    }}"
 
     rendered = f"    {name} = {{ {byte_pattern} }}"
     comments = render_instruction_comments(pattern.annotations)
