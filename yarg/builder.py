@@ -1,4 +1,5 @@
 import re
+from copy import copy
 from dataclasses import dataclass
 from struct import unpack
 
@@ -71,25 +72,39 @@ def _finalize_instr_template(instr_template: str, instr_data: bytes) -> tuple[st
     return target, True
 
 
-def _enforce_block_atom(parts: list[tuple[str, bytes]], min_atom: int = 2) -> list[tuple[str, bytes]]:
+def _enforce_block_atom(parts: list[tuple[str, bytes, str]], min_atom: int = 2) -> list[str]:
     """Ensure a multi-instruction block keeps a fixed-byte run YARA can use as an atom.
 
     Heavy parameterization can leave no run of ``min_atom`` fixed bytes, which YARA cannot
-    prefilter on. Relock instructions to their literal bytes until an atom exists, preferring
-    one without a deliberate alternation, then the longest. Single-instruction patterns are
-    left alone: the user selected exactly that instruction.
+    prefilter on. Each part is ``(template, bytes, anchor)``, where the anchor holds registers
+    and encoding variants fixed but still masks addresses, offsets and immediates. Swap
+    instructions to their anchor until an atom exists, preferring one without a deliberate
+    alternation, then the longest; only if that is not enough, to their literal bytes.
+    Single-instruction patterns are left alone: the user selected exactly that instruction.
     """
-    if len(parts) <= 1 or pattern_atom_ok("".join(template for template, _ in parts), min_atom):
-        return parts
+    templates = [template for template, _, _ in parts]
+    if len(parts) <= 1 or pattern_atom_ok("".join(templates), min_atom):
+        return templates
 
-    for index in sorted(range(len(parts)), key=lambda i: ("(" not in parts[i][0], len(parts[i][1])), reverse=True):
-        template, data = parts[index]
-        if len(data) < min_atom or (TEMPLATE_SYMBOL not in template and "(" not in template):
-            continue
-        parts[index] = (data.hex().upper(), data)
-        if pattern_atom_ok("".join(template for template, _ in parts), min_atom):
-            break
-    return parts
+    order = sorted(range(len(parts)), key=lambda i: ("(" not in parts[i][0], len(parts[i][1])), reverse=True)
+    for literal in (False, True):
+        for index in order:
+            _, data, anchor = parts[index]
+            replacement = data.hex().upper() if literal else anchor
+            if len(data) < min_atom or replacement == templates[index]:
+                continue
+            templates[index] = replacement
+            if pattern_atom_ok("".join(templates), min_atom):
+                return templates
+    return templates
+
+
+def _anchor_settings(settings: SettingsDialog) -> SettingsDialog:
+    """A copy of ``settings`` that holds every register and emits no encoding variants."""
+    anchor = copy(settings)
+    for name in ("cGpRegistersParam", "cSRegistersParam", "cBranchEncodingVariants", "cStackDispSizeVariants"):
+        setattr(anchor, name, type(getattr(settings, name))())
+    return anchor
 
 
 def _offset_body(instr, settings: SettingsDialog) -> str:
@@ -221,7 +236,9 @@ def _instr_template(instr, settings: SettingsDialog, db) -> str:
 
 def create_pattern_from_code(md: Cs, code: bytes, addr: int, settings: SettingsDialog, db=None) -> PatternResult:
     """Build a parameterized YARA hex pattern, with per-instruction comments, from a byte sequence."""
-    parts: list[tuple[str, bytes]] = []
+    governed = settings.cAtomGovernor.checked
+    anchor_settings = _anchor_settings(settings) if governed else settings
+    parts: list[tuple[str, bytes, str]] = []
     annotations = []
     fallback_count = 0
     for instr in md.disasm(code, addr):
@@ -230,7 +247,10 @@ def create_pattern_from_code(md: Cs, code: bytes, addr: int, settings: SettingsD
             YaraInstructionComment(instr.address, data.hex(), f"{instr.mnemonic} {instr.op_str}".strip())
         )
         template, fell_back = _finalize_instr_template(_instr_template(instr, settings, db), data)
-        parts.append((template, data))
+        anchor = (
+            _finalize_instr_template(_instr_template(instr, anchor_settings, db), data)[0] if governed else template
+        )
+        parts.append((template, data, anchor))
         fallback_count += fell_back
 
     if fallback_count:
@@ -239,9 +259,8 @@ def create_pattern_from_code(md: Cs, code: bytes, addr: int, settings: SettingsD
             "(degenerate or unsupported encoding); emitted their literal bytes"
         )
 
-    if settings.cAtomGovernor.checked:
-        parts = _enforce_block_atom(parts)
+    templates = _enforce_block_atom(parts) if governed else [template for template, _, _ in parts]
 
     # yara-x rejects a jump at either end of a pattern, so gaps go between instructions only.
     separator = f"[0-{INTER_INSTRUCTION_GAP}]" if settings.cInterInstructionGaps.checked else ""
-    return PatternResult(pattern=separator.join(template for template, _ in parts), annotations=annotations)
+    return PatternResult(pattern=separator.join(templates), annotations=annotations)

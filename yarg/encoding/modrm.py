@@ -59,5 +59,8 @@ class ModRm:
         if rotate_reg:
             return generate_8bit_pattern_5_3_any(self.mod, self.rm, settings)
         if rotate_rm:
-            return generate_8bit_pattern_2_0_any(self.mod, self.reg, settings)
+            # In a memory form rm=100 means "SIB byte follows" and mod=00 rm=101 "disp32 only":
+            # neither is another base register, and both change the instruction's length.
+            escapes = () if self.mod == 3 else (4, 5) if self.mod == 0 else (4,)
+            return generate_8bit_pattern_2_0_any(self.mod, self.reg, settings, escapes)
         return f"{self.value:02X}"

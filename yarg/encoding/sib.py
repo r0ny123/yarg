@@ -61,5 +61,6 @@ class Sib:
         if rotate_index:
             return generate_8bit_pattern_5_3_any(self.scale, self.base, settings)
         if rotate_base:
-            return generate_8bit_pattern_2_0_any(self.scale, self.index, settings)
+            # With mod=00, base=101 means "no base, disp32 follows", which changes the length.
+            return generate_8bit_pattern_2_0_any(self.scale, self.index, settings, (5,) if self.mod == 0 else ())
         return f"{self.value:02X}"

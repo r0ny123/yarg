@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Changed
+- Weighted block voting now keeps the basic blocks with at least 8 fixed bytes and requires a majority of them, instead of nearly every block with a 2-byte run. On a benchmark of one program rebuilt with shifted layout, changed constants and changed stack frames, function rules matched 15 of 16 functions (previously 12) with no hits on about 1,900 unrelated binaries. Functions without such a block keep the previous strict threshold.
+- The atom governor now restores an instruction's registers and encoding variants but keeps its addresses, offsets and immediates masked. It used to relock the longest instruction to literal bytes, which was usually the one holding an address, so the block stopped matching once the binary's layout shifted. Literal bytes remain the last resort.
+- A wildcarded base register no longer includes the ModR/M and SIB escape encodings (`rm=100`, and `rm=101` or `base=101` with `mod=00`), which are not registers and change the instruction's length.
 - The REX prefix is now literal unless a register field of the instruction is wildcarded, and each register-extension bit (`R`/`X`/`B`) varies only when the ModR/M, SIB or opcode register field it extends is wildcarded. Previously `R`/`X`/`B` always varied, so `sub rsp, 28h` became `(48|49|…|4F)83EC??`, which also matched `sub r12, …` and broke the fixed-byte run YARA uses as a scan atom. With "Hold REX.W fixed" off, `REX.W` now varies only together with the registers.
 - Stack-frame disp8/disp32 size variants are emitted only when the stack displacement is wildcarded, and then in both directions regardless of the observed value: `[ebp-0x120]` now also matches a disp8 slot. A literal displacement keeps its single canonical encoding.
 - Bumped the `yara-x` dependency from 1.17.0 to 1.25.0.
@@ -15,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Internal cleanup of the pattern engine with no change in generated patterns: explicit imports, one shared helper for "wildcard all but the last N bytes", and removal of the unused debug-print machinery and unused ModR/M/SIB predicates.
 
 ### Fixed
+- A 32-bit displacement after a `66` prefix (for example `movdqa xmm3, [rip+…]`) was read as 2 bytes, so the instruction fell back to literal bytes and its address was never masked. The displacement is now taken from the instruction layout rather than the disassembler's size field.
 - The plugin manifest declared `idaVersions` as the deprecated list `["9.3"]`, which the Hex-Rays plugin manager reads as exactly 9.3, so the plugin was not offered on IDA 9.4 or 9.5. It is now the version spec `>=9.3`.
 - With no selection, "create rule from selection" reported "Selected range read failed" for an invalid address instead of "Selected range is invalid": the success flag of `read_range_selection` was ignored.
 - In library mode, an exception raised while the database was open was silently swallowed by a `return` inside a `finally` block.

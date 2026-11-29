@@ -8,6 +8,10 @@ import yara_x
 
 YARA_IDENTIFIER_RE = re.compile(r"[^A-Za-z0-9_]")
 
+# Fixed bytes a basic block needs to vote in a weighted function rule. A majority of such blocks
+# gave no false positives on ~1,900 unrelated binaries; weaker blocks or a lower bar did.
+STRONG_BLOCK_FIXED_BYTES = 8
+
 
 class YaraOutputError(Exception):
     """Raised when generated YARA output cannot be rendered or compiled."""
@@ -90,6 +94,12 @@ def longest_fixed_run(pattern: str) -> int:
 def pattern_atom_ok(pattern: str, min_atom: int = 2) -> bool:
     """Whether ``pattern`` has a fixed-byte run long enough to anchor an efficient YARA atom."""
     return longest_fixed_run(pattern) >= min_atom
+
+
+def fixed_byte_count(pattern: str) -> int:
+    """Number of fully-fixed bytes in a YARA hex pattern, outside alternation groups and jumps."""
+    flat = re.sub(r"\([^)]*\)|\[[^\]]*\]", "", pattern)
+    return sum("?" not in flat[i : i + 2] for i in range(0, len(flat) - 1, 2))
 
 
 def render_instruction_comments(annotations: Sequence[YaraInstructionComment]) -> str:
@@ -207,24 +217,22 @@ def build_function_rule(
     bitness: int,
     var_prefix: str,
     weighted_voting: bool = False,
-    min_atom: int = 2,
 ) -> str:
     all_patterns = [
         YaraBytePattern(f"{var_prefix}{format_rule_address(block_ea, bitness)}", pattern, annotations)
         for block_ea, pattern, annotations in block_patterns
     ]
 
+    half_plus_one = (len(all_patterns) // 2) + 1
+    patterns = all_patterns
+    required = min(half_plus_one + half_plus_one // 2, len(patterns))
+
     if weighted_voting:
-        strong = [p for p in all_patterns if pattern_atom_ok(p.pattern, min_atom)]
+        strong = [p for p in all_patterns if fixed_byte_count(p.pattern) >= STRONG_BLOCK_FIXED_BYTES]
         if strong:
             patterns = strong
-        else:
-            patterns = all_patterns
-    else:
-        patterns = all_patterns
+            required = len(strong) // 2 + 1
 
-    half_plus_one = (len(patterns) // 2) + 1
-    required = min(half_plus_one + half_plus_one // 2, len(patterns))
     condition = f"{required} of (${sanitize_identifier(var_prefix, 'code_at')}*)"
     rule_name = f"generate_rule_fn_{format_rule_address(rule_ea, bitness)}"
 

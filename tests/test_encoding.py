@@ -128,6 +128,22 @@ def test_fold_does_not_overmatch_held_register_field():
     assert generate_8bit_pattern_5_3_any(3, 0, settings) == "(C0|C8|D0|D8|E0|E8|F0|F8)"
 
 
+def test_wildcarded_base_register_excludes_length_changing_escapes():
+    settings = SettingsDialog()
+    settings.cGpRegistersParam.checked = True
+    settings.check_all_gp(True)
+
+    def pattern(code):
+        md = Cs(CS_ARCH_X86, CS_MODE_32)
+        md.detail = True
+        return create_pattern_from_code(md, code, 0x1000, settings).pattern
+
+    # mov [ecx], 1: rm=100 (SIB follows) and rm=101 (disp32 only) are not base registers.
+    assert pattern(b"\xc6\x01\x01") == "C6(00|01|02|03|06|07)01"
+    # mov [ecx+4], 1: with a displacement only rm=100 is an escape.
+    assert pattern(b"\xc6\x41\x04\x01") == "C6(40|41|42|43|45|46|47)0401"
+
+
 def test_redundant_prefix_is_not_dropped():
     # capstone absorbs a redundant F3 prefix on `xchg ebx, eax` into neither prefix nor
     # opcode; the prefix length is decoded directly so the byte is still emitted.

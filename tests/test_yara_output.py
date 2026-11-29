@@ -7,6 +7,7 @@ from yarg.yara_output import (
     YaraOutputError,
     build_code_rule,
     build_function_rule,
+    fixed_byte_count,
     build_yara_rule,
     longest_fixed_run,
     pattern_atom_ok,
@@ -239,90 +240,47 @@ def test_pattern_atom_ok_threshold():
     assert pattern_atom_ok("8B", min_atom=1)
 
 
-# ---------------------------------------------------------------------------
-# R7: weighted_voting tests
-# ---------------------------------------------------------------------------
+# --- weighted block voting ------------------------------------------------------------------
+
+STRONG = "558BEC83EC10894DFC8B45FC"  # 12 fixed bytes
+WEAK = "C3"
 
 
-def test_weighted_voting_drops_weak_keeps_strong():
-    # 558BEC is strong (3-byte fixed run); C3 is weak (1-byte fixed run).
-    # With weighted_voting=True only the strong block should be emitted and
-    # the condition should reflect the strong-only count (1 of ...).
+def _blocks(*patterns):
+    return [(0x401000 + 0x10 * i, pattern, []) for i, pattern in enumerate(patterns)]
+
+
+def test_fixed_byte_count_ignores_wildcards_groups_and_jumps():
+    assert fixed_byte_count("558BEC") == 3
+    assert fixed_byte_count("55??EC4?") == 2
+    assert fixed_byte_count("55(8B|89)EC[0-4]C3") == 3
+
+
+def test_weighted_voting_keeps_strong_blocks_and_requires_a_majority():
     rule = build_function_rule(
-        0x401000,
-        [
-            (0x401000, "558BEC", ANNOTATIONS),
-            (0x401010, "C3", [YaraInstructionComment(0x401010, "c3", "ret")]),
-        ],
-        32,
-        "code_at_",
-        weighted_voting=True,
+        0x401000, _blocks(STRONG, STRONG, STRONG, STRONG, WEAK, WEAK), 32, "code_at_", weighted_voting=True
     )
 
-    assert "$code_at_00401000" in rule  # strong block present
-    assert "$code_at_00401010" not in rule  # weak block dropped
-    assert "1 of ($code_at_*)" in rule  # threshold over 1 strong block
+    assert rule.count("$code_at_004010") == 4
+    assert "$code_at_00401040" not in rule
+    assert "3 of ($code_at_*)" in rule
     yara_x.compile(rule)
 
 
-def test_weighted_voting_all_weak_falls_back_to_flat():
-    # Both blocks are weak (single-byte patterns).  Fall-back: emit all with
-    # the flat formula.  2 blocks → half_plus_one=2, required=min(3,2)=2.
-    rule = build_function_rule(
-        0x401000,
-        [
-            (0x401000, "90", [YaraInstructionComment(0x401000, "90", "nop")]),
-            (0x401001, "C3", [YaraInstructionComment(0x401001, "c3", "ret")]),
-        ],
-        32,
-        "code_at_",
-        weighted_voting=True,
-    )
-
-    assert "$code_at_00401000" in rule  # both blocks present
-    assert "$code_at_00401001" in rule
-    assert "2 of ($code_at_*)" in rule  # flat threshold for 2 blocks
-    yara_x.compile(rule)
-
-
-def test_weighted_voting_false_identical_to_default():
-    # Explicitly passing weighted_voting=False must produce the same output as
-    # calling with no extra args (the legacy flat behavior).
-    blocks = [
-        (0x401000, "558BEC", ANNOTATIONS),
-        (0x401010, "C3", [YaraInstructionComment(0x401010, "c3", "ret")]),
-    ]
-    rule_default = build_function_rule(0x401000, blocks, 32, "code_at_")
-    rule_explicit = build_function_rule(0x401000, blocks, 32, "code_at_", weighted_voting=False)
-
-    assert rule_default == rule_explicit
-    # Both blocks are emitted and the condition covers the full set.
-    assert "$code_at_00401000" in rule_default
-    assert "$code_at_00401010" in rule_default
-    assert "2 of ($code_at_*)" in rule_default
-    yara_x.compile(rule_default)
-
-
-def test_weighted_voting_multiple_strong_threshold():
-    # 3 strong blocks, 2 weak blocks.
-    # Weighted path keeps 3 strong blocks.
-    # half_plus_one = (3//2)+1 = 2 ; required = min(2 + 2//2, 3) = min(3, 3) = 3
-    strong_block = "558BEC"  # 3-byte fixed run — strong
-    weak_block = "C3"  # 1-byte fixed run — weak
-
-    blocks = [
-        (0x401000, strong_block, [YaraInstructionComment(0x401000, "558bec", "push rbp")]),
-        (0x401010, strong_block, [YaraInstructionComment(0x401010, "558bec", "push rbp")]),
-        (0x401020, strong_block, [YaraInstructionComment(0x401020, "558bec", "push rbp")]),
-        (0x401030, weak_block, [YaraInstructionComment(0x401030, "c3", "ret")]),
-        (0x401040, weak_block, [YaraInstructionComment(0x401040, "c3", "ret")]),
-    ]
-    rule = build_function_rule(0x401000, blocks, 32, "code_at_", weighted_voting=True)
+def test_weighted_voting_without_strong_blocks_uses_every_block_strictly():
+    rule = build_function_rule(0x401000, _blocks("558BEC", WEAK), 32, "code_at_", weighted_voting=True)
 
     assert "$code_at_00401000" in rule
     assert "$code_at_00401010" in rule
-    assert "$code_at_00401020" in rule
-    assert "$code_at_00401030" not in rule  # weak — dropped
-    assert "$code_at_00401040" not in rule  # weak — dropped
-    assert "3 of ($code_at_*)" in rule
+    assert "2 of ($code_at_*)" in rule
+    yara_x.compile(rule)
+
+
+def test_unweighted_voting_is_the_default_and_keeps_every_block():
+    blocks = _blocks(STRONG, WEAK)
+    rule = build_function_rule(0x401000, blocks, 32, "code_at_")
+
+    assert rule == build_function_rule(0x401000, blocks, 32, "code_at_", weighted_voting=False)
+    assert "$code_at_00401010" in rule
+    assert "2 of ($code_at_*)" in rule
     yara_x.compile(rule)

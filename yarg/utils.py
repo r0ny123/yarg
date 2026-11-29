@@ -57,9 +57,9 @@ def _compact_byte_alternatives(values, settings: SettingsDialog) -> str:
     return "(" + "|".join(f"{value:02X}" for value in byte_values) + ")"
 
 
-def generate_8bit_pattern_2_0_any(v_7_6, v_5_3, settings: SettingsDialog) -> str:
+def generate_8bit_pattern_2_0_any(v_7_6, v_5_3, settings: SettingsDialog, exclude=()) -> str:
     fixed = (v_7_6 << 6) | (v_5_3 << 3)
-    return _compact_byte_alternatives([fixed | i for i in range(8)], settings)
+    return _compact_byte_alternatives([fixed | i for i in range(8) if i not in exclude], settings)
 
 
 def generate_8bit_pattern_5_0_any(v_7_6) -> str:
