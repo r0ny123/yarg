@@ -2,7 +2,7 @@ import ida_kernwin as kw
 
 from ..ida_domain_bridge import get_function_at, iter_basic_blocks
 from ..utils import VAR_NAME
-from ..yara_output import build_function_rule, pattern_atom_ok
+from ..yara_output import STRONG_BLOCK_FIXED_BYTES, build_function_rule, fixed_byte_count, pattern_atom_ok
 from .common import ActionAborted, PatternActionHandler, generate_pattern, open_database, prepare, read_code
 
 
@@ -25,6 +25,12 @@ class CreatePatternFromFunctionHandler(PatternActionHandler):
             print(
                 f"[YarG] {len(weak_blocks)}/{len(block_patterns)} block(s) lack a 2-byte fixed atom "
                 f"(weak YARA prefilter): {', '.join(hex(b) for b in weak_blocks)}"
+            )
+
+        if not any(fixed_byte_count(pattern) >= STRONG_BLOCK_FIXED_BYTES for _, pattern, _ in block_patterns):
+            kw.warning(
+                f"[YarG] No basic block of this function has {STRONG_BLOCK_FIXED_BYTES} or more fixed bytes. "
+                "The rule is likely to match unrelated files."
             )
 
         rule = build_function_rule(

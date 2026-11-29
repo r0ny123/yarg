@@ -39,6 +39,25 @@ Generated strings include assembly comments with aligned raw-byte and disassembl
     ~/.idapro/venv/bin/python -m pytest
 ~~~
 
+The tests mock IDA, so they run anywhere. `tests/test_idalib_integration.py` additionally drives a real
+IDA database through idalib and is skipped where the `idapro` package is not installed.
+
+## Benchmark
+
+`benchmarks/variant_bench.py` measures what the rules are for: surviving a rebuild. It compiles
+`benchmarks/corpus.c` (16 routines of the kind found in loaders and stealers) several ways, generates a
+function rule per routine from the base build, and counts how many still match in each rebuild and how
+many unrelated files any rule hits. It needs idalib and a C compiler that can target x86-64.
+
+~~~
+    ~/.idapro/venv/bin/python benchmarks/variant_bench.py --clean-dir /usr/bin --clean-dir /usr/sbin
+    ~/.idapro/venv/bin/python benchmarks/variant_bench.py --sample path/to/binary --clean-dir /usr/bin
+~~~
+
+With Apple clang 21 targeting x86-64 and default settings: shifted layout 16/16, changed constants 15/16,
+changed stack frames 16/16, all three 15/16, frame pointer omitted 6/16, `-Os` 3/16, and no hits on 1,941
+system binaries. Rebuilds with different compiler flags change the code itself and are the weak spot.
+
 ## How it work ?
 
 According to intel manual a instruction have the following structure
@@ -106,7 +125,7 @@ generators. Each is toggled in the settings dialog's *Pattern options* group:
   scan atom, so heavily parameterized blocks stay fast to scan and still compile.
 * **Function rules: vote with strong blocks only** — function rules keep the basic blocks with at least 8 fixed
   bytes and require a majority of them, dropping boilerplate that would otherwise match everywhere.
-* **Inter-instruction gap wildcards** *(opt-in, off by default)* — insert a bounded `[0-4]`
+* **Allow up to 4 inserted bytes between instructions** *(opt-in, off by default)* — insert a bounded `[0-4]`
   jump between instructions to tolerate inserted NOPs, padding, or minor code motion. Raises
   recall at the cost of precision, so enable it deliberately.
 

@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Added
+- `benchmarks/variant_bench.py`: builds a C corpus several ways and reports how many function rules from the base build still match each rebuild, and how many unrelated files they hit. `--sample FILE` checks that every function of a real binary yields a rule that compiles and matches it.
+- An integration test that runs the benchmark against a real IDA database through idalib; it is skipped where idalib is not installed.
+- Creating a function rule now warns when no basic block has 8 or more fixed bytes. Such a rule is generic: on a real sample, the one function in 40 without a strong block matched 1,029 of 1,654 unrelated files, while the other 39 matched none.
 - Every option in the settings dialog has a tooltip that says what it does and when to use it, and a "Restore Defaults" button resets the dialog.
 - The settings accepted for one rule are offered again for the next one in the same IDA session, instead of resetting to defaults every time.
 - The generated-rule tab has "Copy rule" and "Save as..." buttons.
