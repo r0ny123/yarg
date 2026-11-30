@@ -171,3 +171,24 @@ def test_file_type_guard_follows_the_format_ida_reports():
     assert file_type_guard(SimpleNamespace(format="ELF64 for x86-64 (Shared object)")) == "uint32(0) == 0x464C457F"
     assert "0xFEEDFACF" in file_type_guard(SimpleNamespace(format="Mach-O file (EXECUTE). X86_64"))
     assert file_type_guard(SimpleNamespace(format="Binary file")) == ""
+
+
+def test_library_code_is_recognised_from_the_function_flags():
+    import enum
+    from types import SimpleNamespace
+
+    from yarg.ida_domain_bridge import is_library_code
+
+    class Flags(enum.IntFlag):
+        NORET = 1
+        LIB = 4
+        THUNK = 128
+
+    def db_with(flags, func=object()):
+        functions = SimpleNamespace(get_at=lambda ea: func, get_flags=lambda f: flags)
+        return SimpleNamespace(functions=functions)
+
+    assert is_library_code(db_with(Flags.LIB | Flags.NORET), 0x401000)
+    assert is_library_code(db_with(Flags.THUNK), 0x401000)
+    assert not is_library_code(db_with(Flags.NORET), 0x401000)
+    assert not is_library_code(db_with(Flags.LIB, func=None), 0x401000)

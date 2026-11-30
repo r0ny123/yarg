@@ -64,6 +64,15 @@ def function_name(db, ea) -> str:
     return str(db.functions.get_name(func)) if func else ""
 
 
+def is_library_code(db, ea) -> bool:
+    """Whether ``ea`` lies in a function IDA recognised as library code or as a thunk."""
+    func = get_function_at(db, ea)
+    if not func:
+        return False
+    flags = db.functions.get_flags(func)
+    return bool(flags & (type(flags).LIB | type(flags).THUNK))
+
+
 def get_function_at(db, ea):
     return db.functions.get_at(ea)
 

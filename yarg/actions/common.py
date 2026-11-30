@@ -14,7 +14,7 @@ from PySide6 import QtWidgets
 from ..builder import create_pattern_from_code, loosened_settings
 from ..consensus import consensus_templates
 from ..forms.picker import pick_instructions
-from ..ida_domain_bridge import current_database, file_type_guard, function_name
+from ..ida_domain_bridge import current_database, file_type_guard, function_name, is_library_code
 from ..rule_viewer import show_yara_rule
 from ..utils import SettingsDialog, __ver_major__, __ver_minor__, get_bitness
 from ..yara_output import YaraOutputError, pattern_matches
@@ -119,8 +119,16 @@ def chosen_samples(settings: SettingsDialog) -> list[bytes]:
 
 
 def rule_context(db, what: str, start: int, end: int, bitness: int, samples: Sequence[bytes] = ()) -> dict:
-    """The ``meta`` and ``guard`` arguments of a rule built from ``start``-``end`` of the open database."""
+    """The ``meta`` and ``guard`` arguments of a rule built from ``start``-``end`` of the open database.
+
+    Warns when the code belongs to a library function or thunk, which other programs contain too.
+    """
     name = function_name(db, start)
+    if is_library_code(db, start):
+        kw.warning(
+            f"[YarG] {name or 'This code'} is library code or a thunk according to IDA. "
+            "A rule on it is likely to match unrelated programs that use the same library."
+        )
     meta = {
         "description": " ".join(filter(None, (what, name))),
         "sample_sha256": db.sha256,

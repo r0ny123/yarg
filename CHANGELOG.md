@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Added
+- A warning when the code a rule is built from lies in a function IDA recognised as library code or as a thunk, since other programs contain the same code.
 - "Also match other samples": choose other files of the same family and each pattern is loosened only where needed to match all of them too. Starting from every operand wildcarded, each instruction is tightened back to the normal template as long as the pattern still matches every sample; code the samples do not share is left out. A function rule is refused if no shared block keeps 8 or more fixed bytes. The other samples' SHA-256 hashes are recorded in `meta`. Measured on two variants of one malware family: 295 functions got a rule matching both, against 202 from a single sample, with 4 rules (previously 3) hitting about 1,650 unrelated files. The benchmark gains `--train` and `--also` for this.
 - "Choose which instructions to keep" for selection and basic-block rules: a list of the instructions with checkboxes, where each run you leave out becomes one bounded jump. Generic instructions (relative branches and those with fewer than two fixed bytes once masked) start unticked as a suggestion. If the result no longer matches the selected code, the rule is refused with an explanation.
 - Rules carry a `meta` section: a description naming the function, the sample's SHA-256, the address range and bitness, the generator version and the date.
