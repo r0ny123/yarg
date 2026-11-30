@@ -118,10 +118,15 @@ def function_rule(db, md: Cs, settings: SettingsDialog, func, bitness: int, name
     return rule.replace("rule generate_rule_fn_", f"rule {name}_", 1)
 
 
+OPTIONS: dict[str, bool] = {}
+
+
 def generate_rules(path: Path, names: list[str] | None = None) -> tuple[dict[str, str], int]:
     """Function rules by name, for ``names`` or else every function, and how many functions were tried."""
     settings = SettingsDialog()
     settings.set_default_check_box_values()
+    for option, state in OPTIONS.items():
+        getattr(settings, option).checked = state
     with open_database(path) as db, contextlib.redirect_stdout(io.StringIO()):
         bitness = get_bitness()
         md = Cs(CS_ARCH_X86, CS_MODE_64 if bitness == 64 else CS_MODE_32)
@@ -179,7 +184,10 @@ def main() -> None:
     parser.add_argument("--clean-dir", type=Path, action="append", default=[], help="directory of unrelated files")
     parser.add_argument("--json", action="store_true", help="print the result as JSON only")
     parser.add_argument("--sample", type=Path, help="x86 binary to self-check instead of building the corpus")
+    parser.add_argument("--enable", action="append", default=[], metavar="OPTION", help="setting to turn on")
+    parser.add_argument("--disable", action="append", default=[], metavar="OPTION", help="setting to turn off")
     args = parser.parse_args()
+    OPTIONS.update({name: True for name in args.enable} | {name: False for name in args.disable})
 
     if args.sample:
         check_sample(args.sample, args.clean_dir)
