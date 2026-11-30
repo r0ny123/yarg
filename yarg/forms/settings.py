@@ -65,6 +65,9 @@ _TIPS = {
     "cPickInstructions": "Show the instructions and let you untick the ones to leave out. Each "
     "run you leave out becomes a jump, so the rule anchors on the distinctive instructions and "
     "survives the code between them changing. Generic instructions start unticked.",
+    "cMultiSample": "Pick other samples of the same family. Each pattern is loosened only where "
+    "needed to match all of them too, and code they do not share is left out, so the rule covers "
+    "the variants you have without wildcarding everything.",
     "cImmediateParam": "Match any value for every constant. Use when keys or sizes change between "
     "variants; it removes many fixed bytes.",
     "cSImmParam": "Match any value for constants added to or subtracted from SP/BP (the frame size).",
@@ -99,6 +102,7 @@ class SettingsDialog:
         self.cStackDispSizeVariants = _CheckControl()
         self.cInterInstructionGaps = _CheckControl()
         self.cPickInstructions = _CheckControl()
+        self.cMultiSample = _CheckControl()
         self.cImmediateParam = _CheckControl()
         self.cGpImmParam = _CheckControl()
         self.cSImmParam = _CheckControl()
@@ -200,6 +204,7 @@ class SettingsDialog:
                     ("Match both 1-byte and 4-byte stack offsets", self.cStackDispSizeVariants),
                     ("Allow up to 4 inserted bytes between instructions", self.cInterInstructionGaps),
                     ("Choose which instructions to keep (selection and basic block)", self.cPickInstructions),
+                    ("Also match other samples (choose files)", self.cMultiSample),
                 ],
             ),
             self._checkbox_group(

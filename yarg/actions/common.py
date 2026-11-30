@@ -1,14 +1,18 @@
+import hashlib
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date
+from pathlib import Path
 
 import ida_bytes
 import ida_kernwin as kw
 from capstone import CS_ARCH_X86, CS_MODE_32, CS_MODE_64, Cs
+from PySide6 import QtWidgets
 
-from ..builder import create_pattern_from_code
+from ..builder import create_pattern_from_code, loosened_settings
+from ..consensus import consensus_templates
 from ..forms.picker import pick_instructions
 from ..ida_domain_bridge import current_database, file_type_guard, function_name
 from ..rule_viewer import show_yara_rule
@@ -18,6 +22,8 @@ from ..yara_output import YaraOutputError, pattern_matches
 
 # The settings last accepted in this IDA session, offered again on the next action.
 _settings: SettingsDialog | None = None
+# The other samples last chosen for a multi-sample rule in this IDA session.
+_sample_paths: list[str] = []
 
 
 _TRAILING_WILDCARDS_RE = re.compile(r"(\?\?|\[\d+-\d+\])+$")
@@ -25,6 +31,13 @@ _TRAILING_WILDCARDS_RE = re.compile(r"(\?\?|\[\d+-\d+\])+$")
 
 class ActionAborted(Exception):
     """Stops an action; its message, if any, is shown to the user (none when the user cancelled)."""
+
+
+class NotInAllSamples(ActionAborted):
+    """The code has no counterpart in at least one of the other samples."""
+
+    def __init__(self):
+        super().__init__("This code does not occur in every chosen sample, even with all operands wildcarded.")
 
 
 class PatternActionHandler(kw.action_handler_t):
@@ -84,37 +97,79 @@ def prepare() -> tuple[int, Cs, SettingsDialog]:
     return bitness, md, settings
 
 
-def rule_context(db, what: str, start: int, end: int, bitness: int) -> dict:
+def chosen_samples(settings: SettingsDialog) -> list[bytes]:
+    """The other samples a rule must also match: none unless the option is on, else asked for."""
+    if not settings.cMultiSample.checked:
+        return []
+
+    global _sample_paths
+    paths = _sample_paths
+    if paths:
+        answer = kw.ask_yn(kw.ASKBTN_YES, "Match the same other samples as last time?\n\n" + "\n".join(paths))
+        if answer == kw.ASKBTN_CANCEL:
+            raise ActionAborted()
+        if answer == kw.ASKBTN_NO:
+            paths = []
+    if not paths:
+        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(None, "Other samples the rule must also match")
+        if not paths:
+            raise ActionAborted()
+    _sample_paths = list(paths)
+    return [Path(path).read_bytes() for path in paths]
+
+
+def rule_context(db, what: str, start: int, end: int, bitness: int, samples: Sequence[bytes] = ()) -> dict:
     """The ``meta`` and ``guard`` arguments of a rule built from ``start``-``end`` of the open database."""
     name = function_name(db, start)
-    return {
-        "meta": {
-            "description": " ".join(filter(None, (what, name))),
-            "sample_sha256": db.sha256,
-            "source": f"{start:#x}-{end:#x}, x86 {bitness}-bit",
-            "generator": f"YarG {__ver_major__}.{__ver_minor__}",
-            "date": date.today().isoformat(),
-        },
-        "guard": file_type_guard(db),
+    meta = {
+        "description": " ".join(filter(None, (what, name))),
+        "sample_sha256": db.sha256,
+        "source": f"{start:#x}-{end:#x}, x86 {bitness}-bit",
+        "generator": f"YarG {__ver_major__}.{__ver_minor__}",
+        "date": date.today().isoformat(),
     }
+    if samples:
+        meta["also_matches"] = ", ".join(hashlib.sha256(sample).hexdigest() for sample in samples)
+    return {"meta": meta, "guard": file_type_guard(db)}
 
 
-def generate_pattern(md: Cs, code: bytes, ea: int, settings: SettingsDialog, db, pick=False) -> tuple[str, list]:
-    """Pattern and annotations for ``code``; with ``pick`` the user may choose the instructions to keep."""
+def generate_pattern(
+    md: Cs, code: bytes, ea: int, settings: SettingsDialog, db, pick=False, samples: Sequence[bytes] = ()
+) -> tuple[str, list]:
+    """Pattern and annotations for ``code``.
+
+    With ``pick`` the user may choose the instructions to keep. With ``samples`` the pattern is
+    loosened just enough to match each of them too, or NotInAllSamples is raised.
+    """
     result = create_pattern_from_code(md, code, ea, settings, db=db)
+    skip = None
     if pick and settings.cPickInstructions.checked and len(result.annotations) > 1:
         rows = [(annotation.ea, annotation.disassembly) for annotation in result.annotations]
         keep = pick_instructions(rows, [not generic for generic in result.generic])
         if keep is None:
             raise ActionAborted()
         if not all(keep):
-            result = create_pattern_from_code(md, code, ea, settings, db=db, skip=[not kept for kept in keep])
+            skip = [not kept for kept in keep]
+            result = create_pattern_from_code(md, code, ea, settings, db=db, skip=skip)
             # yara-x can fail to match a long chain of jumps between repeated byte sequences.
             if not pattern_matches(_TRAILING_WILDCARDS_RE.sub("", result.pattern), code):
                 raise ActionAborted(
                     "With these instructions left out the rule does not match the selected code. "
                     "Keep more instructions, or at least two with fixed bytes."
                 )
+    if samples:
+        loose = create_pattern_from_code(md, code, ea, loosened_settings(settings), db=db, skip=skip)
+        templates = consensus_templates(
+            [annotation.template for annotation in result.annotations],
+            [annotation.template for annotation in loose.annotations],
+            samples,
+        )
+        if templates is None:
+            raise NotInAllSamples()
+        annotations = [
+            replace(annotation, template=template) for annotation, template in zip(result.annotations, templates)
+        ]
+        result = replace(result, pattern="".join(templates), annotations=annotations)
     if not settings.cStripWildCards.checked:
         return result.pattern, result.annotations
 

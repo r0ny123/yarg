@@ -1,9 +1,13 @@
+from contextlib import suppress
+
 import ida_kernwin as kw
 
 from ..ida_domain_bridge import get_function_at, iter_basic_blocks
 from ..utils import VAR_NAME
 from ..yara_output import STRONG_BLOCK_FIXED_BYTES, build_function_rule, fixed_byte_count, pattern_atom_ok
 from .common import (
+    NotInAllSamples,
+    chosen_samples,
     ActionAborted,
     PatternActionHandler,
     generate_pattern,
@@ -23,11 +27,21 @@ class CreatePatternFromFunctionHandler(PatternActionHandler):
                 raise ActionAborted("Selected address does not belong to a function")
 
             bitness, md, settings = prepare()
+            samples = chosen_samples(settings)
             block_patterns = []
+            blocks = 0
             for block in iter_basic_blocks(db, func):
+                blocks += 1
                 code = read_code(block.start_ea, block.end_ea, "Basic block")
-                block_patterns.append((block.start_ea, *generate_pattern(md, code, block.start_ea, settings, db)))
-            context = rule_context(db, "Function", func.start_ea, func.end_ea, bitness)
+                with suppress(NotInAllSamples):
+                    pattern, annotations = generate_pattern(md, code, block.start_ea, settings, db, samples=samples)
+                    block_patterns.append((block.start_ea, pattern, annotations))
+            context = rule_context(db, "Function", func.start_ea, func.end_ea, bitness, samples)
+
+        if samples:
+            print(f"[YarG] {len(block_patterns)} of {blocks} basic blocks occur in every chosen sample")
+            if not block_patterns:
+                raise NotInAllSamples()
 
         weak_blocks = [block_ea for block_ea, pattern, _ in block_patterns if not pattern_atom_ok(pattern)]
         if weak_blocks:
@@ -43,6 +57,12 @@ class CreatePatternFromFunctionHandler(PatternActionHandler):
             )
 
         rule = build_function_rule(
-            ea, block_patterns, bitness, VAR_NAME, weighted_voting=settings.cWeightedBlockVoting.checked, **context
+            ea,
+            block_patterns,
+            bitness,
+            VAR_NAME,
+            weighted_voting=settings.cWeightedBlockVoting.checked,
+            require_strong=bool(samples),
+            **context,
         )
         return f"YarG function {ea:0{bitness // 4}X}", rule

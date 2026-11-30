@@ -311,7 +311,13 @@ def build_function_rule(
     weighted_voting: bool = False,
     meta: Mapping[str, str] | None = None,
     guard: str = "",
+    require_strong: bool = False,
 ) -> str:
+    """One string per basic block and an "N of them" condition.
+
+    ``require_strong`` refuses a function without a strong block instead of falling back to
+    every block: patterns loosened to fit several samples are too generic to carry a rule.
+    """
     all_patterns = [
         YaraBytePattern(f"{var_prefix}{format_rule_address(block_ea, bitness)}", pattern, annotations)
         for block_ea, pattern, annotations in block_patterns
@@ -326,6 +332,11 @@ def build_function_rule(
         if strong:
             patterns = strong
             required = len(strong) // 2 + 1
+        elif require_strong:
+            raise YaraOutputError(
+                f"No basic block shared by the samples keeps {STRONG_BLOCK_FIXED_BYTES} or more fixed bytes; "
+                "a rule from what is left would match unrelated files"
+            )
 
     condition = f"{required} of (${sanitize_identifier(var_prefix, 'code_at')}*)"
     rule_name = f"generate_rule_fn_{format_rule_address(rule_ea, bitness)}"

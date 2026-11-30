@@ -577,6 +577,18 @@ def test_generic_flags_mark_branches_and_instructions_without_fixed_bytes():
     assert create_pattern_from_code(md, code, 0x401000, settings).generic == [True, False, True, True]
 
 
+def test_loosened_settings_leave_the_original_untouched():
+    from yarg.builder import loosened_settings
+
+    settings = SettingsDialog()
+    settings.set_default_check_box_values()
+    before = {name: control.checked for name, control in settings._named_controls()}, list(settings.gp_regs)
+    loose = loosened_settings(settings)
+
+    assert loose.cImmediateParam.checked and loose.cSRegistersParam.checked and loose.sp_regs
+    assert before == ({name: control.checked for name, control in settings._named_controls()}, list(settings.gp_regs))
+
+
 def test_gap_default_is_off_in_set_default():
     # set_default_check_box_values() must NOT enable cInterInstructionGaps (opt-in only).
     s = SettingsDialog()

@@ -377,3 +377,35 @@ def test_trailing_jumps_are_aligned_in_one_column():
     jump_columns = {line.index("[") for line in rule.splitlines() if line.rstrip().endswith("]")}
     assert len(jump_columns) == 1
     yara_x.compile(rule)
+
+
+# --- multi-sample rules ---------------------------------------------------------------------
+
+
+def test_consensus_keeps_strict_templates_when_every_sample_matches():
+    from yarg.consensus import consensus_templates
+
+    strict, loose = ["B805000000", "C3"], ["B8????????", "C3"]
+    assert consensus_templates(strict, loose, [b"\xb8\x05\x00\x00\x00\xc3"]) == strict
+
+
+def test_consensus_loosens_only_the_instruction_that_differs():
+    from yarg.consensus import consensus_templates
+
+    strict = ["B805000000", "BB07000000", "3BC3"]
+    loose = ["B8????????", "BB????????", "3B(C?|D?|E?|F?)"]
+    other = b"\xb8\x05\x00\x00\x00\xbb\x09\x00\x00\x00\x3b\xc3"
+    assert consensus_templates(strict, loose, [other]) == ["B805000000", "BB????????", "3BC3"]
+
+
+def test_consensus_reports_code_that_a_sample_does_not_share():
+    from yarg.consensus import consensus_templates
+
+    assert consensus_templates(["B805000000", "C3"], ["B8????????", "C3"], [b"\x90" * 16]) is None
+
+
+def test_function_rule_can_refuse_to_fall_back_to_weak_blocks():
+    with pytest.raises(YaraOutputError):
+        build_function_rule(
+            0x401000, _blocks("558BEC", WEAK), 32, "code_at_", weighted_voting=True, require_strong=True
+        )

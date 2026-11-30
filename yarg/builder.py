@@ -116,6 +116,28 @@ def _anchor_settings(settings: SettingsDialog) -> SettingsDialog:
     return anchor
 
 
+def loosened_settings(settings: SettingsDialog) -> SettingsDialog:
+    """A copy of ``settings`` that wildcards every register, constant, memory offset and address."""
+    loose = copy(settings)
+    for name in (
+        "cGpRegistersParam",
+        "cSRegistersParam",
+        "cImmediateParam",
+        "cGpDisplacementParam",
+        "cSDisplacementParam",
+    ):
+        control = type(getattr(settings, name))()
+        control.checked = True
+        setattr(loose, name, control)
+    every_register = type(settings)()
+    every_register.check_all_gp(True)
+    every_register.check_all_sp(True)
+    loose.gp_regs = every_register.gp_regs
+    loose.sp_regs = every_register.sp_regs
+    loose.address_parameterization_mode = loose.offset_parameterization_mode = 0
+    return loose
+
+
 def _offset_body(instr, settings: SettingsDialog) -> str:
     imm = instr.bytes[instr.imm_offset : instr.imm_offset + instr.imm_size]
     return mask_keeping_tail(imm, settings.offset_parameterization_mode)

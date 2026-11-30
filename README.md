@@ -68,6 +68,10 @@ instructions to keep* ticked, selection and basic-block rules first show the ins
 each run you leave out becomes one jump, so the rule anchors on the instructions that make the code
 recognisable and tolerates changes between them. Generic instructions start unticked as a suggestion.
 
+With *Also match other samples* ticked you choose other files of the same family. Each pattern is then
+loosened only where those samples differ (a changed key, a different register) and code they do not share is
+left out, so the rule covers the variants you have without wildcarding everything.
+
 ## Development
 
 ~~~
@@ -89,6 +93,8 @@ many unrelated files any rule hits. It needs idalib and a C compiler that can ta
 ~~~
     ~/.idapro/venv/bin/python benchmarks/variant_bench.py --clean-dir /usr/bin --clean-dir /usr/sbin
     ~/.idapro/venv/bin/python benchmarks/variant_bench.py --sample path/to/binary --clean-dir /usr/bin
+    ~/.idapro/venv/bin/python benchmarks/variant_bench.py --train keys --clean-dir /usr/bin
+    ~/.idapro/venv/bin/python benchmarks/variant_bench.py --sample a.bin --also b.bin --clean-dir /usr/bin
 ~~~
 
 With Apple clang 21 targeting x86-64 and default settings: shifted layout 16/16, changed constants 15/16,

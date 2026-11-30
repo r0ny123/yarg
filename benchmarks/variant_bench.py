@@ -22,10 +22,11 @@ import subprocess
 import sys
 import tempfile
 import types
+from collections.abc import Sequence
 from pathlib import Path
 
 # The settings model imports the GUI toolkit, which idalib does not ship.
-for _name in ("PySide6", "PySide6.QtCore", "PySide6.QtWidgets"):
+for _name in ("PySide6", "PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets"):
     sys.modules.setdefault(_name, types.ModuleType(_name))
 
 import yara_x
@@ -44,7 +45,7 @@ for _name in [name for name in sys.modules if name == "yarg" or name.startswith(
     del sys.modules[_name]
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from yarg.builder import create_pattern_from_code
+from yarg.actions.common import NotInAllSamples, generate_pattern
 from yarg.ida_domain_bridge import iter_basic_blocks
 from yarg.utils import VAR_NAME, SettingsDialog, get_bitness
 from yarg.yara_output import YaraOutputError, build_function_rule
@@ -102,16 +103,19 @@ def function_rule(db, md: Cs, settings: SettingsDialog, func, bitness: int, name
         code = ida_bytes.get_bytes(block.start_ea, block.end_ea - block.start_ea)
         if not code:
             continue
-        result = create_pattern_from_code(md, code, block.start_ea, settings, db=db)
-        pattern = result.pattern
-        while pattern.endswith("??"):
-            pattern = pattern[:-2]
-        block_patterns.append((block.start_ea, pattern, result.annotations))
+        with contextlib.suppress(NotInAllSamples):
+            pattern, annotations = generate_pattern(md, code, block.start_ea, settings, db, samples=SAMPLES)
+            block_patterns.append((block.start_ea, pattern, annotations))
     if not block_patterns:
         return None
     try:
         rule = build_function_rule(
-            func.start_ea, block_patterns, bitness, VAR_NAME, weighted_voting=settings.cWeightedBlockVoting.checked
+            func.start_ea,
+            block_patterns,
+            bitness,
+            VAR_NAME,
+            weighted_voting=settings.cWeightedBlockVoting.checked,
+            require_strong=bool(SAMPLES),
         )
     except YaraOutputError:
         return None
@@ -119,6 +123,8 @@ def function_rule(db, md: Cs, settings: SettingsDialog, func, bitness: int, name
 
 
 OPTIONS: dict[str, bool] = {}
+# Other samples every generated pattern must also match.
+SAMPLES: list[bytes] = []
 
 
 def generate_rules(path: Path, names: list[str] | None = None) -> tuple[dict[str, str], int]:
@@ -163,7 +169,7 @@ def clean_corpus_hits(rules: dict[str, str], directories: list[Path]) -> tuple[i
     return scanned, hits
 
 
-def check_sample(sample: Path, clean_dirs: list[Path]) -> None:
+def check_sample(sample: Path, clean_dirs: list[Path], others: Sequence[Path] = ()) -> None:
     """Every function of a real binary must yield a rule that compiles and matches that binary."""
     with tempfile.TemporaryDirectory() as tmp:
         # Work on a copy so the IDA database is not written next to the original.
@@ -171,6 +177,9 @@ def check_sample(sample: Path, clean_dirs: list[Path]) -> None:
         rules, functions = generate_rules(copy)
     matched = {rule.identifier for rule in compile_rules(rules).scan(sample.read_bytes()).matching_rules}
     print(f"functions: {functions}, rules compiled: {len(rules)}, rules matching the sample: {len(matched)}")
+    scanner = compile_rules(rules)
+    for other in others:
+        print(f"rules matching {other.name[:16]}: {len(scanner.scan(other.read_bytes()).matching_rules)}")
     if clean_dirs:
         scanned, hits = clean_corpus_hits(rules, clean_dirs)
         print(f"false positives: {len(hits)} of {scanned} clean files")
@@ -184,18 +193,22 @@ def main() -> None:
     parser.add_argument("--clean-dir", type=Path, action="append", default=[], help="directory of unrelated files")
     parser.add_argument("--json", action="store_true", help="print the result as JSON only")
     parser.add_argument("--sample", type=Path, help="x86 binary to self-check instead of building the corpus")
+    parser.add_argument("--train", default="", help="comma-separated builds whose files the rules must also match")
+    parser.add_argument("--also", type=Path, action="append", default=[], help="with --sample: another sample to match")
     parser.add_argument("--enable", action="append", default=[], metavar="OPTION", help="setting to turn on")
     parser.add_argument("--disable", action="append", default=[], metavar="OPTION", help="setting to turn off")
     args = parser.parse_args()
     OPTIONS.update({name: True for name in args.enable} | {name: False for name in args.disable})
 
     if args.sample:
-        check_sample(args.sample, args.clean_dir)
+        SAMPLES.extend(path.read_bytes() for path in args.also)
+        check_sample(args.sample, args.clean_dir, args.also)
         return
 
     result = {"functions": len(FUNCTIONS), "matched": {}}
     with tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
+        SAMPLES.extend(build(variant, workdir).read_bytes() for variant in filter(None, args.train.split(",")))
         rules, _ = generate_rules(build("base", workdir), FUNCTIONS)
         result["rules"] = len(rules)
         for variant in args.variants.split(","):
