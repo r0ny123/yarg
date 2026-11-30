@@ -3,7 +3,15 @@ import ida_kernwin as kw
 from ..ida_domain_bridge import get_function_at, iter_basic_blocks
 from ..utils import VAR_NAME
 from ..yara_output import STRONG_BLOCK_FIXED_BYTES, build_function_rule, fixed_byte_count, pattern_atom_ok
-from .common import ActionAborted, PatternActionHandler, generate_pattern, open_database, prepare, read_code
+from .common import (
+    ActionAborted,
+    PatternActionHandler,
+    generate_pattern,
+    open_database,
+    prepare,
+    read_code,
+    rule_context,
+)
 
 
 class CreatePatternFromFunctionHandler(PatternActionHandler):
@@ -19,6 +27,7 @@ class CreatePatternFromFunctionHandler(PatternActionHandler):
             for block in iter_basic_blocks(db, func):
                 code = read_code(block.start_ea, block.end_ea, "Basic block")
                 block_patterns.append((block.start_ea, *generate_pattern(md, code, block.start_ea, settings, db)))
+            context = rule_context(db, "Function", func.start_ea, func.end_ea, bitness)
 
         weak_blocks = [block_ea for block_ea, pattern, _ in block_patterns if not pattern_atom_ok(pattern)]
         if weak_blocks:
@@ -34,6 +43,6 @@ class CreatePatternFromFunctionHandler(PatternActionHandler):
             )
 
         rule = build_function_rule(
-            ea, block_patterns, bitness, VAR_NAME, weighted_voting=settings.cWeightedBlockVoting.checked
+            ea, block_patterns, bitness, VAR_NAME, weighted_voting=settings.cWeightedBlockVoting.checked, **context
         )
         return f"YarG function {ea:0{bitness // 4}X}", rule

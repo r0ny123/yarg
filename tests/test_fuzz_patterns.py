@@ -519,6 +519,64 @@ def test_annotation_templates_add_up_to_the_pattern():
         assert "".join(annotation.template for annotation in result.annotations) == result.pattern
 
 
+# --- skipped instructions -------------------------------------------------------------------
+
+
+def _skip_pattern(code: bytes, skip, gaps: bool = False):
+    md = Cs(CS_ARCH_X86, CS_MODE_32)
+    md.detail = True
+    _set_bitness(32)
+    return create_pattern_from_code(md, code, 0x401000, _gap_settings(gaps=gaps), skip=skip)
+
+
+# push ebp; mov ebp, esp; nop; nop; mov eax, [ebp+8]; ret
+_SKIP_CODE = b"\x55\x8b\xec\x90\x90\x8b\x45\x08\xc3"
+
+
+def test_a_skipped_run_becomes_one_jump_between_its_neighbours():
+    result = _skip_pattern(_SKIP_CODE, [False, False, True, True, False, False])
+    # Two skipped bytes plus the slack of 4.
+    assert result.pattern == "558BEC[0-6]8B4508C3"
+    assert [annotation.template for annotation in result.annotations] == ["55", "8BEC", "", "", "[0-6]8B4508", "C3"]
+
+
+def test_skipped_instructions_at_either_end_leave_no_jump():
+    result = _skip_pattern(_SKIP_CODE, [True, False, False, False, False, True])
+    assert result.pattern == "8BEC90908B4508"
+    assert not result.pattern.startswith("[") and not result.pattern.endswith("]")
+
+
+def test_skipping_composes_with_inter_instruction_gaps():
+    result = _skip_pattern(_SKIP_CODE, [False, False, True, True, False, False], gaps=True)
+    assert result.pattern == f"55{_GAP}8BEC[0-6]8B4508{_GAP}C3"
+    assert "][" not in result.pattern
+
+
+def test_skipping_everything_is_ignored():
+    assert _skip_pattern(_SKIP_CODE, [True] * 6).pattern == _skip_pattern(_SKIP_CODE, None).pattern
+
+
+def test_skipped_patterns_still_match_their_source_and_compile():
+    rng = random.Random(0xA11CE)
+    for _ in range(200):
+        skip = [rng.random() < 0.4 for _ in range(6)]
+        result = _skip_pattern(_SKIP_CODE, skip)
+        assert re.fullmatch(_pattern_to_regex(result.pattern), _SKIP_CODE.hex().upper()) or any(skip[:1] + skip[-1:])
+        assert re.search(_pattern_to_regex(result.pattern), _SKIP_CODE.hex().upper()), (skip, result.pattern)
+        assert "".join(annotation.template for annotation in result.annotations) == result.pattern
+
+
+def test_generic_flags_mark_branches_and_instructions_without_fixed_bytes():
+    md = Cs(CS_ARCH_X86, CS_MODE_32)
+    md.detail = True
+    _set_bitness(32)
+    settings = SettingsDialog()
+    settings.set_default_check_box_values()
+    # mov eax, ecx; cmp eax, 0x12345678; jz +5; call +0
+    code = b"\x8b\xc1\x3d\x78\x56\x34\x12\x74\x05\xe8\x00\x00\x00\x00"
+    assert create_pattern_from_code(md, code, 0x401000, settings).generic == [True, False, True, True]
+
+
 def test_gap_default_is_off_in_set_default():
     # set_default_check_box_values() must NOT enable cInterInstructionGaps (opt-in only).
     s = SettingsDialog()

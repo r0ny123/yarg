@@ -7,7 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Added
-- Hex strings are laid out one instruction per line with the disassembly as a trailing comment, instead of one long line under a separate comment block.
+- "Choose which instructions to keep" for selection and basic-block rules: a list of the instructions with checkboxes, where each run you leave out becomes one bounded jump. Generic instructions (relative branches and those with fewer than two fixed bytes once masked) start unticked as a suggestion. If the result no longer matches the selected code, the rule is refused with an explanation.
+- Rules carry a `meta` section: a description naming the function, the sample's SHA-256, the address range and bitness, the generator version and the date.
+- The condition starts with a magic check for the loaded file's format (PE, ELF or Mach-O); raw and unknown formats get none.
+- Each string is preceded by the original code as an aligned `address | bytes | disassembly` table, with left-out instructions flagged, and the pattern is laid out one kept instruction per line with any jump aligned at the end of the line.
 - `benchmarks/variant_bench.py`: builds a C corpus several ways and reports how many function rules from the base build still match each rebuild, and how many unrelated files they hit. `--sample FILE` checks that every function of a real binary yields a rule that compiles and matches it.
 - An integration test that runs the benchmark against a real IDA database through idalib; it is skipped where idalib is not installed.
 - Creating a function rule now warns when no basic block has 8 or more fixed bytes. Such a rule is generic: on a real sample, the one function in 40 without a strong block matched 1,029 of 1,654 unrelated files, while the other 39 matched none.

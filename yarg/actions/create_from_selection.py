@@ -1,6 +1,14 @@
 from ..utils import VAR_NAME, get_selected_range
 from ..yara_output import build_code_rule
-from .common import ActionAborted, PatternActionHandler, generate_pattern, open_database, prepare, read_code
+from .common import (
+    ActionAborted,
+    PatternActionHandler,
+    generate_pattern,
+    open_database,
+    prepare,
+    read_code,
+    rule_context,
+)
 
 
 class CreatePatternFromSelectedCodeHandler(PatternActionHandler):
@@ -12,8 +20,9 @@ class CreatePatternFromSelectedCodeHandler(PatternActionHandler):
         code = read_code(start, end, "Selected range")
         bitness, md, settings = prepare()
         with open_database() as db:
-            pattern, annotations = generate_pattern(md, code, start, settings, db)
+            pattern, annotations = generate_pattern(md, code, start, settings, db, pick=True)
+            context = rule_context(db, "Selected code in", start, end, bitness)
 
-        rule = build_code_rule(start, pattern, annotations, bitness, VAR_NAME, "range", rule_end_ea=end)
+        rule = build_code_rule(start, pattern, annotations, bitness, VAR_NAME, "range", rule_end_ea=end, **context)
         width = bitness // 4
         return f"YarG range {start:0{width}X}-{end:0{width}X}", rule

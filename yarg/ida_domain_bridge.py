@@ -45,6 +45,25 @@ def _flowchart_cls():
     return FlowChart
 
 
+# Leading magic per file format, as IDA names the format. CAFEBABE is a fat Mach-O.
+_FILE_TYPE_GUARDS = (
+    ("Portable executable", "uint16(0) == 0x5A4D"),
+    ("ELF", "uint32(0) == 0x464C457F"),
+    ("Mach-O", "(uint32(0) == 0xFEEDFACF or uint32(0) == 0xFEEDFACE or uint32(0) == 0xBEBAFECA)"),
+)
+
+
+def file_type_guard(db) -> str:
+    """YARA check for the magic of the loaded file's format, or ``""`` for raw and unknown formats."""
+    file_format = str(db.format)
+    return next((guard for name, guard in _FILE_TYPE_GUARDS if name in file_format), "")
+
+
+def function_name(db, ea) -> str:
+    func = get_function_at(db, ea)
+    return str(db.functions.get_name(func)) if func else ""
+
+
 def get_function_at(db, ea):
     return db.functions.get_at(ea)
 

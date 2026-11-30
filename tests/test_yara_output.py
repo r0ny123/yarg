@@ -8,6 +8,7 @@ from yarg.yara_output import (
     build_code_rule,
     build_function_rule,
     fixed_byte_count,
+    pattern_matches,
     build_yara_rule,
     longest_fixed_run,
     pattern_atom_ok,
@@ -31,8 +32,8 @@ def test_render_byte_string_sanitizes_name_and_keeps_pattern():
 def test_comments_include_raw_hex_and_disassembly_without_extra_columns():
     rendered = render_byte_string(YaraBytePattern("$code_at_00401000", "558BEC", ANNOTATIONS))
 
-    assert "     * 558bec | push rbp" in rendered
-    assert "     * 4889e5 | mov rbp, rsp" in rendered
+    assert "     * 401000 | 55 8B EC | push rbp" in rendered
+    assert "     * 401003 | 48 89 E5 | mov rbp, rsp" in rendered
     assert "opcode" not in rendered.lower()
     assert "pattern bytes" not in rendered.lower()
 
@@ -49,8 +50,8 @@ def test_comment_hex_column_is_padded_to_align_separator():
         )
     )
 
-    assert "     * 488b442438 | mov rax, qword ptr [rsp + 0x38]" in rendered
-    assert "     * 8b00       | mov eax, dword ptr [rax]" in rendered
+    assert "     * 401000 | 48 8B 44 24 38 | mov rax, qword ptr [rsp + 0x38]" in rendered
+    assert "     * 401005 | 8B 00          | mov eax, dword ptr [rax]" in rendered
 
 
 def test_generated_single_pattern_rule_is_formatted_and_compiles():
@@ -286,35 +287,93 @@ def test_unweighted_voting_is_the_default_and_keeps_every_block():
     yara_x.compile(rule)
 
 
-# --- one instruction per line ---------------------------------------------------------------
+# --- listing above, one kept instruction per pattern line -----------------------------------
 
 
 def _templated(*rows):
     return [
-        YaraInstructionComment(0x401000 + i, "", disassembly, template)
-        for i, (template, disassembly) in enumerate(rows)
+        YaraInstructionComment(0x401000 + i, raw, disassembly, template)
+        for i, (template, raw, disassembly) in enumerate(rows)
     ]
 
 
-def test_string_is_laid_out_one_instruction_per_line_when_templates_add_up():
+def test_pattern_is_one_kept_instruction_per_line_with_the_jump_at_the_end():
     annotations = _templated(
-        ("558BEC", "push ebp; mov ebp, esp"), ("[0-4](74??|0F84????????)", "je 0x401020"), ("", "nop")
+        ("558BEC", "558bec", "push ebp"), ("", "90", "nop"), ("[0-5](74??|0F84????????)", "7405", "je 0x401020")
     )
-    rule = build_code_rule(0x401000, "558BEC[0-4](74??|0F84????????)", annotations, 32, "code_at_", "block")
+    rule = build_code_rule(0x401000, "558BEC[0-5](74??|0F84????????)", annotations, 32, "code_at_", "block")
 
     lines = [line.strip() for line in rule.splitlines()]
-    assert any(line.startswith("55 8B EC") and line.endswith("// push ebp; mov ebp, esp") for line in lines)
-    assert any(
-        line.startswith("[0-4] (74 ?? | 0F 84 ?? ?? ?? ??)") and line.endswith("// je 0x401020") for line in lines
-    )
-    assert "// nop" in rule  # a fully stripped instruction keeps its comment line
-    assert "/*" not in rule
+    assert "55 8B EC  [0-5]" in lines
+    assert "(74 ?? | 0F 84 ?? ?? ?? ??)" in lines
     yara_x.compile(rule)
 
 
-def test_string_falls_back_to_one_line_when_templates_do_not_add_up():
-    annotations = _templated(("558B", "push ebp"), ("EC", "mov ebp, esp"))
+def test_listing_shows_every_instruction_and_flags_the_skipped_ones():
+    annotations = _templated(("558BEC", "558bec", "push ebp"), ("", "90", "nop"), ("[0-5]C3", "c3", "ret"))
+    rule = build_code_rule(0x401000, "558BEC[0-5]C3", annotations, 32, "code_at_", "block")
+
+    listing = [line.strip() for line in rule.splitlines() if line.strip().startswith("* ")]
+    assert listing == [
+        "* 401000 | 55 8B EC | push ebp",
+        "* 401001 | 90       | nop       (skipped)",
+        "* 401002 | C3       | ret",
+    ]
+
+
+def test_pattern_falls_back_to_one_line_when_templates_do_not_add_up():
+    annotations = _templated(("558B", "558b", "push ebp"), ("EC", "ec", "mov ebp, esp"))
     rule = build_code_rule(0x401000, "558BECC3", annotations, 32, "code_at_", "block")
 
     assert "{ 55 8B EC C3 }" in rule
-    assert "/*" in rule
+    assert "(skipped)" not in rule
+
+
+# --- provenance and file-type guard ---------------------------------------------------------
+
+
+def test_meta_is_rendered_and_escaped():
+    rule = build_code_rule(
+        0x401000,
+        "558BEC",
+        ANNOTATIONS,
+        32,
+        "code_at_",
+        "instr",
+        meta={"description": 'say "hi" \\ bye', "date": "2026-12-01"},
+    )
+
+    assert 'description = "say \\"hi\\" \\\\ bye"' in " ".join(rule.split())
+    assert 'date = "2026-12-01"' in " ".join(rule.split())
+    yara_x.compile(rule)
+
+
+def test_guard_is_put_in_front_of_the_condition():
+    code_rule = build_code_rule(0x401000, "558BEC", ANNOTATIONS, 32, "code_at_", "instr", guard="uint16(0) == 0x5A4D")
+    function_rule = build_function_rule(
+        0x401000, [(0x401000, "558BEC", ANNOTATIONS)], 32, "code_at_", guard="uint16(0) == 0x5A4D"
+    )
+
+    assert "uint16(0) == 0x5A4D and $code_at_00401000" in code_rule
+    assert "uint16(0) == 0x5A4D and 1 of ($code_at_*)" in function_rule
+    yara_x.compile(function_rule)
+
+
+def test_pattern_matches_reports_matches_and_tolerates_bad_patterns():
+    assert pattern_matches("558BEC", b"\x90\x55\x8b\xec")
+    assert not pattern_matches("558BED", b"\x90\x55\x8b\xec")
+    assert not pattern_matches("[0-4]55", b"\x55")
+
+
+def test_trailing_jumps_are_aligned_in_one_column():
+    annotations = _templated(
+        ("55", "55", "push ebp"),
+        ("[0-5]8B4508FFFF", "8b4508ffff", "mov"),
+        ("[0-12]C3", "c3", "ret"),
+        ("[0-4]90", "90", "nop"),
+    )
+    rule = build_code_rule(0x401000, "55[0-5]8B4508FFFF[0-12]C3[0-4]90", annotations, 32, "code_at_", "block")
+
+    jump_columns = {line.index("[") for line in rule.splitlines() if line.rstrip().endswith("]")}
+    assert len(jump_columns) == 1
+    yara_x.compile(rule)

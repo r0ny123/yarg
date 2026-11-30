@@ -62,6 +62,9 @@ _TIPS = {
     "frame size. Match both, so the rule survives a changed stack frame.",
     "cInterInstructionGaps": "Tolerate padding or junk inserted between instructions. Makes rules "
     "looser, so it is off by default.",
+    "cPickInstructions": "Show the instructions and let you untick the ones to leave out. Each "
+    "run you leave out becomes a jump, so the rule anchors on the distinctive instructions and "
+    "survives the code between them changing. Generic instructions start unticked.",
     "cImmediateParam": "Match any value for every constant. Use when keys or sizes change between "
     "variants; it removes many fixed bytes.",
     "cSImmParam": "Match any value for constants added to or subtracted from SP/BP (the frame size).",
@@ -95,6 +98,7 @@ class SettingsDialog:
         self.cRexOperandSizeFixed = _CheckControl()
         self.cStackDispSizeVariants = _CheckControl()
         self.cInterInstructionGaps = _CheckControl()
+        self.cPickInstructions = _CheckControl()
         self.cImmediateParam = _CheckControl()
         self.cGpImmParam = _CheckControl()
         self.cSImmParam = _CheckControl()
@@ -195,6 +199,7 @@ class SettingsDialog:
                     ("Keep the operand size fixed (REX.W)", self.cRexOperandSizeFixed),
                     ("Match both 1-byte and 4-byte stack offsets", self.cStackDispSizeVariants),
                     ("Allow up to 4 inserted bytes between instructions", self.cInterInstructionGaps),
+                    ("Choose which instructions to keep (selection and basic block)", self.cPickInstructions),
                 ],
             ),
             self._checkbox_group(

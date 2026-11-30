@@ -2,16 +2,18 @@ import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import date
 
 import ida_bytes
 import ida_kernwin as kw
 from capstone import CS_ARCH_X86, CS_MODE_32, CS_MODE_64, Cs
 
 from ..builder import create_pattern_from_code
-from ..ida_domain_bridge import current_database
+from ..forms.picker import pick_instructions
+from ..ida_domain_bridge import current_database, file_type_guard, function_name
 from ..rule_viewer import show_yara_rule
 from ..utils import SettingsDialog, __ver_major__, __ver_minor__, get_bitness
-from ..yara_output import YaraOutputError
+from ..yara_output import YaraOutputError, pattern_matches
 
 
 # The settings last accepted in this IDA session, offered again on the next action.
@@ -82,8 +84,37 @@ def prepare() -> tuple[int, Cs, SettingsDialog]:
     return bitness, md, settings
 
 
-def generate_pattern(md: Cs, code: bytes, ea: int, settings: SettingsDialog, db) -> tuple[str, list]:
+def rule_context(db, what: str, start: int, end: int, bitness: int) -> dict:
+    """The ``meta`` and ``guard`` arguments of a rule built from ``start``-``end`` of the open database."""
+    name = function_name(db, start)
+    return {
+        "meta": {
+            "description": " ".join(filter(None, (what, name))),
+            "sample_sha256": db.sha256,
+            "source": f"{start:#x}-{end:#x}, x86 {bitness}-bit",
+            "generator": f"YarG {__ver_major__}.{__ver_minor__}",
+            "date": date.today().isoformat(),
+        },
+        "guard": file_type_guard(db),
+    }
+
+
+def generate_pattern(md: Cs, code: bytes, ea: int, settings: SettingsDialog, db, pick=False) -> tuple[str, list]:
+    """Pattern and annotations for ``code``; with ``pick`` the user may choose the instructions to keep."""
     result = create_pattern_from_code(md, code, ea, settings, db=db)
+    if pick and settings.cPickInstructions.checked and len(result.annotations) > 1:
+        rows = [(annotation.ea, annotation.disassembly) for annotation in result.annotations]
+        keep = pick_instructions(rows, [not generic for generic in result.generic])
+        if keep is None:
+            raise ActionAborted()
+        if not all(keep):
+            result = create_pattern_from_code(md, code, ea, settings, db=db, skip=[not kept for kept in keep])
+            # yara-x can fail to match a long chain of jumps between repeated byte sequences.
+            if not pattern_matches(_TRAILING_WILDCARDS_RE.sub("", result.pattern), code):
+                raise ActionAborted(
+                    "With these instructions left out the rule does not match the selected code. "
+                    "Keep more instructions, or at least two with fixed bytes."
+                )
     if not settings.cStripWildCards.checked:
         return result.pattern, result.annotations
 

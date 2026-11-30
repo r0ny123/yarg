@@ -1,6 +1,7 @@
 import re
 from copy import copy
-from dataclasses import dataclass, replace
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
 from struct import unpack
 
 from capstone import Cs
@@ -15,13 +16,19 @@ from .utils import (
     get_bitness,
     mask_keeping_tail,
 )
-from .yara_output import YaraInstructionComment, pattern_atom_ok
+from .yara_output import YaraInstructionComment, fixed_byte_count, pattern_atom_ok
 
 # Lock/repeat (F0, F2, F3), segment overrides and operand/address-size overrides (66, 67).
 LEGACY_PREFIX_BYTES = frozenset({0xF0, 0xF2, 0xF3, 0x2E, 0x36, 0x3E, 0x26, 0x64, 0x65, 0x66, 0x67})
 
 # Maximum bytes for the inter-instruction gap wildcard token ``[0-K]``.
 INTER_INSTRUCTION_GAP = 4
+
+# An instruction with fewer fixed bytes than this once masked, or a relative branch, is generic:
+# the suggestion for what to leave out when the user picks the instructions to keep.
+DISTINCTIVE_MIN_FIXED_BYTES = 2
+# A run of skipped instructions becomes one jump of up to its own length plus this many bytes.
+SKIPPED_RUN_SLACK = 4
 
 _PATTERN_TOKEN_RE = re.compile(r"(?P<nibble>[0-9A-Fa-f])|(?P<any>\?)|(?P<group>[(|)])|\[(?P<lo>\d+)-(?P<hi>\d+)\]")
 
@@ -30,6 +37,8 @@ _PATTERN_TOKEN_RE = re.compile(r"(?P<nibble>[0-9A-Fa-f])|(?P<any>\?)|(?P<group>[
 class PatternResult:
     pattern: str
     annotations: list[YaraInstructionComment]
+    # Per instruction: whether it is generic once masked (see DISTINCTIVE_MIN_FIXED_BYTES).
+    generic: list[bool] = field(default_factory=list)
 
 
 def pattern_to_regex(pattern: str) -> str | None:
@@ -122,6 +131,11 @@ def _with_branch_variant(native: str, alternate: str, settings: SettingsDialog, 
     if not settings.cBranchEncodingVariants.checked or has_legacy_prefix:
         return native
     return f"({native}|{alternate})"
+
+
+def _is_relative_branch(instr) -> bool:
+    dw_opcode = unpack("<I", bytes(instr.opcode))[0]
+    return dw_opcode in (0xE8, 0xE9, 0xEB) or 0x70 <= dw_opcode <= 0x7F or 0x800F <= dw_opcode <= 0x8F0F
 
 
 def _opcode_embeds_register(dw_opcode: int) -> bool:
@@ -234,11 +248,18 @@ def _instr_template(instr, settings: SettingsDialog, db) -> str:
     return data[:prefix_len].hex().upper() + rex_template + body
 
 
-def create_pattern_from_code(md: Cs, code: bytes, addr: int, settings: SettingsDialog, db=None) -> PatternResult:
-    """Build a parameterized YARA hex pattern, with per-instruction comments, from a byte sequence."""
+def create_pattern_from_code(
+    md: Cs, code: bytes, addr: int, settings: SettingsDialog, db=None, skip: Sequence[bool] | None = None
+) -> PatternResult:
+    """Build a parameterized YARA hex pattern, with per-instruction comments, from a byte sequence.
+
+    ``skip`` flags instructions to leave out; each run of them becomes one bounded jump between
+    the kept instructions on either side. It is ignored unless at least one instruction is kept.
+    """
     governed = settings.cAtomGovernor.checked
     anchor_settings = _anchor_settings(settings) if governed else settings
     parts: list[tuple[str, bytes, str]] = []
+    branches: list[bool] = []
     annotations = []
     fallback_count = 0
     for instr in md.disasm(code, addr):
@@ -251,6 +272,7 @@ def create_pattern_from_code(md: Cs, code: bytes, addr: int, settings: SettingsD
             _finalize_instr_template(_instr_template(instr, anchor_settings, db), data)[0] if governed else template
         )
         parts.append((template, data, anchor))
+        branches.append(_is_relative_branch(instr))
         fallback_count += fell_back
 
     if fallback_count:
@@ -261,10 +283,25 @@ def create_pattern_from_code(md: Cs, code: bytes, addr: int, settings: SettingsD
 
     templates = _enforce_block_atom(parts) if governed else [template for template, _, _ in parts]
 
-    # yara-x rejects a jump at either end of a pattern, so gaps go between instructions only.
-    separator = f"[0-{INTER_INSTRUCTION_GAP}]" if settings.cInterInstructionGaps.checked else ""
-    annotations = [
-        replace(annotation, template=(separator if index else "") + template)
-        for index, (annotation, template) in enumerate(zip(annotations, templates))
+    generic = [
+        is_branch or fixed_byte_count(template) < DISTINCTIVE_MIN_FIXED_BYTES
+        for template, is_branch in zip(templates, branches)
     ]
-    return PatternResult(pattern=separator.join(templates), annotations=annotations)
+    skipped = list(skip) if skip is not None and len(skip) == len(templates) and not all(skip) else []
+    skipped = skipped or [False] * len(templates)
+
+    # yara-x rejects a jump at either end of a pattern, so jumps go between kept instructions only.
+    gap = INTER_INSTRUCTION_GAP if settings.cInterInstructionGaps.checked else 0
+    pieces = []
+    skipped_bytes = 0
+    for template, (_, data, _), is_skipped in zip(templates, parts, skipped):
+        if is_skipped:
+            skipped_bytes += len(data)
+            pieces.append("")
+            continue
+        jump = skipped_bytes + SKIPPED_RUN_SLACK if skipped_bytes else gap
+        pieces.append((f"[0-{jump}]" if jump and any(pieces) else "") + template)
+        skipped_bytes = 0
+
+    annotations = [replace(annotation, template=piece) for annotation, piece in zip(annotations, pieces)]
+    return PatternResult(pattern="".join(pieces), annotations=annotations, generic=generic)

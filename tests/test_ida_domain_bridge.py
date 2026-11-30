@@ -160,3 +160,14 @@ def test_is_ida_library_mode_handles_exception_gracefully(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "ida_kernwin", FakeKernwinModule)
     assert ida_domain_bridge._is_ida_library_mode() is False
+
+
+def test_file_type_guard_follows_the_format_ida_reports():
+    from types import SimpleNamespace
+
+    from yarg.ida_domain_bridge import file_type_guard
+
+    assert file_type_guard(SimpleNamespace(format="Portable executable for AMD64 (PE)")) == "uint16(0) == 0x5A4D"
+    assert file_type_guard(SimpleNamespace(format="ELF64 for x86-64 (Shared object)")) == "uint32(0) == 0x464C457F"
+    assert "0xFEEDFACF" in file_type_guard(SimpleNamespace(format="Mach-O file (EXECUTE). X86_64"))
+    assert file_type_guard(SimpleNamespace(format="Binary file")) == ""

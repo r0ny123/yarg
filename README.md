@@ -31,6 +31,43 @@ YarG uses YARA-X to compile-check, format, and compile-check again before showin
 instruction, selected range, selected basic block, and selected function actions all produce complete YARA rules.
 Generated strings include assembly comments with aligned raw-byte and disassembly columns.
 
+## Generated rules
+
+~~~
+rule generate_rule_bb_0000000140017611 {
+  meta:
+    description   = "Basic block in sub_140017600"
+    sample_sha256 = "0c27d86f4c51211f08a882389b9aebb87bcc540c320ecceb40d339406b802b94"
+    source        = "0x140017611-0x14001763f, x86 64-bit"
+    generator     = "YarG 1.1"
+    date          = "2026-12-01"
+
+  strings:
+    /*
+     * 140017611 | 48 81 EC C8 07 00 00          | sub rsp, 0x7c8
+     * 140017618 | 48 8D AC 24 80 00 00 00       | lea rbp, [rsp + 0x80]
+     * 140017620 | 49 89 CE                      | mov r14, rcx                      (skipped)
+     * 140017623 | 48 8D 05 43 D6 01 00          | lea rax, [rip + 0x1d643]
+     * 14001762A | 48 89 85 98 01 00 00          | mov qword ptr [rbp + 0x198], rax  (skipped)
+     * 140017631 | 41 0F B7 36                   | movzx esi, word ptr [r14]
+     */
+    $code_at_0000000140017611 = {
+      48 81 EC ?? ?? ?? ??
+      48 8D (AC 24 ?? ?? ?? ?? | 6C 24 ??)                              [0-7]
+      (48 | 4C) 8D (05 | 0D | 15 | 1D | 25 | 2D | 35 | 3D) ?? ?? ?? 00  [0-11]
+      (40 | 41 | 44 | 45) 0F B7 (0? | 1? | 2? | 3?)
+    }
+
+  condition:
+    uint16(0) == 0x5A4D and $code_at_0000000140017611
+}
+~~~
+
+The block comment is the original code; the string below it is what the rule matches. With *Choose which
+instructions to keep* ticked, selection and basic-block rules first show the instructions with checkboxes:
+each run you leave out becomes one jump, so the rule anchors on the instructions that make the code
+recognisable and tolerates changes between them. Generic instructions start unticked as a suggestion.
+
 ## Development
 
 ~~~
