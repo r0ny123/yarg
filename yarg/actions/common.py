@@ -11,7 +11,7 @@ import ida_kernwin as kw
 from capstone import CS_ARCH_X86, CS_MODE_32, CS_MODE_64, Cs
 from PySide6 import QtWidgets
 
-from ..builder import create_pattern_from_code, loosened_settings
+from ..builder import MAX_STRING_INSTRUCTIONS, create_pattern_from_code, loosened_settings
 from ..consensus import consensus_templates
 from ..forms.picker import pick_instructions
 from ..ida_domain_bridge import current_database, file_type_guard, function_name, is_library_code
@@ -178,6 +178,13 @@ def generate_pattern(
             replace(annotation, template=template) for annotation, template in zip(result.annotations, templates)
         ]
         result = replace(result, pattern="".join(templates), annotations=annotations)
+    if len(result.annotations) > MAX_STRING_INSTRUCTIONS and not pattern_matches(
+        _TRAILING_WILDCARDS_RE.sub("", result.pattern), code
+    ):
+        raise ActionAborted(
+            f"This code is {len(result.annotations)} instructions long and YARA fails to match a string that long. "
+            "Select fewer instructions, or create a function rule, which splits long blocks."
+        )
     if not settings.cStripWildCards.checked:
         return result.pattern, result.annotations
 

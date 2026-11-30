@@ -589,6 +589,18 @@ def test_loosened_settings_leave_the_original_untouched():
     assert before == ({name: control.checked for name, control in settings._named_controls()}, list(settings.gp_regs))
 
 
+def test_split_code_cuts_long_code_on_instruction_boundaries():
+    from yarg.builder import split_code
+
+    md = Cs(CS_ARCH_X86, CS_MODE_32)
+    code = b"\x8b\x45\x08" * 5 + b"\xc3"  # five 3-byte instructions and a ret
+    pieces = split_code(md, code, 0x401000, limit=2)
+
+    assert [address for address, _ in pieces] == [0x401000, 0x401006, 0x40100C]
+    assert b"".join(piece for _, piece in pieces) == code
+    assert split_code(md, code, 0x401000) == [(0x401000, code)]
+
+
 def test_gap_default_is_off_in_set_default():
     # set_default_check_box_values() must NOT enable cInterInstructionGaps (opt-in only).
     s = SettingsDialog()

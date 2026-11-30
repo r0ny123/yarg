@@ -33,6 +33,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Internal cleanup of the pattern engine with no change in generated patterns: explicit imports, one shared helper for "wildcard all but the last N bytes", and removal of the unused debug-print machinery and unused ModR/M/SIB predicates.
 
 ### Fixed
+- A basic block of more than about a thousand instructions (straight-line obfuscated code) produced a hex string that yara-x compiles but never matches, so the rule did not match its own sample. Function rules now split a block into strings of at most 64 instructions, and a selection or basic-block rule that long is refused with an explanation.
 - Stripping trailing wildcards could leave a pattern ending in a jump token, which yara-x rejects; the trailing jump is stripped as well.
 - A 32-bit displacement after a `66` prefix (for example `movdqa xmm3, [rip+…]`) was read as 2 bytes, so the instruction fell back to literal bytes and its address was never masked. The displacement is now taken from the instruction layout rather than the disassembler's size field.
 - The plugin manifest declared `idaVersions` as the deprecated list `["9.3"]`, which the Hex-Rays plugin manager reads as exactly 9.3, so the plugin was not offered on IDA 9.4 or 9.5. It is now the version spec `>=9.3`.

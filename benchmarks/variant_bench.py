@@ -46,6 +46,7 @@ for _name in [name for name in sys.modules if name == "yarg" or name.startswith(
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from yarg.actions.common import NotInAllSamples, generate_pattern
+from yarg.builder import split_code
 from yarg.ida_domain_bridge import iter_basic_blocks
 from yarg.utils import VAR_NAME, SettingsDialog, get_bitness
 from yarg.yara_output import YaraOutputError, build_function_rule
@@ -103,9 +104,10 @@ def function_rule(db, md: Cs, settings: SettingsDialog, func, bitness: int, name
         code = ida_bytes.get_bytes(block.start_ea, block.end_ea - block.start_ea)
         if not code:
             continue
-        with contextlib.suppress(NotInAllSamples):
-            pattern, annotations = generate_pattern(md, code, block.start_ea, settings, db, samples=SAMPLES)
-            block_patterns.append((block.start_ea, pattern, annotations))
+        for start, piece in split_code(md, code, block.start_ea):
+            with contextlib.suppress(NotInAllSamples):
+                pattern, annotations = generate_pattern(md, piece, start, settings, db, samples=SAMPLES)
+                block_patterns.append((start, pattern, annotations))
     if not block_patterns:
         return None
     try:

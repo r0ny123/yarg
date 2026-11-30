@@ -29,6 +29,9 @@ INTER_INSTRUCTION_GAP = 4
 DISTINCTIVE_MIN_FIXED_BYTES = 2
 # A run of skipped instructions becomes one jump of up to its own length plus this many bytes.
 SKIPPED_RUN_SLACK = 4
+# yara-x stops matching a hex string somewhere past a thousand masked instructions, and a
+# string that long says little anyway, so a longer block is split into strings of this many.
+MAX_STRING_INSTRUCTIONS = 64
 
 _PATTERN_TOKEN_RE = re.compile(r"(?P<nibble>[0-9A-Fa-f])|(?P<any>\?)|(?P<group>[(|)])|\[(?P<lo>\d+)-(?P<hi>\d+)\]")
 
@@ -114,6 +117,12 @@ def _anchor_settings(settings: SettingsDialog) -> SettingsDialog:
     for name in ("cGpRegistersParam", "cSRegistersParam", "cBranchEncodingVariants", "cStackDispSizeVariants"):
         setattr(anchor, name, type(getattr(settings, name))())
     return anchor
+
+
+def split_code(md: Cs, code: bytes, addr: int, limit: int = MAX_STRING_INSTRUCTIONS) -> list[tuple[int, bytes]]:
+    """``code`` as ``(address, bytes)`` pieces of at most ``limit`` instructions each."""
+    starts = [address - addr for address, *_ in md.disasm_lite(code, addr)][::limit]
+    return [(addr + start, code[start:end]) for start, end in zip(starts, [*starts[1:], len(code)])] or [(addr, code)]
 
 
 def loosened_settings(settings: SettingsDialog) -> SettingsDialog:

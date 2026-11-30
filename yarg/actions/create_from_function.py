@@ -2,6 +2,7 @@ from contextlib import suppress
 
 import ida_kernwin as kw
 
+from ..builder import split_code
 from ..ida_domain_bridge import get_function_at, iter_basic_blocks
 from ..utils import VAR_NAME
 from ..yara_output import STRONG_BLOCK_FIXED_BYTES, build_function_rule, fixed_byte_count, pattern_atom_ok
@@ -31,11 +32,12 @@ class CreatePatternFromFunctionHandler(PatternActionHandler):
             block_patterns = []
             blocks = 0
             for block in iter_basic_blocks(db, func):
-                blocks += 1
                 code = read_code(block.start_ea, block.end_ea, "Basic block")
-                with suppress(NotInAllSamples):
-                    pattern, annotations = generate_pattern(md, code, block.start_ea, settings, db, samples=samples)
-                    block_patterns.append((block.start_ea, pattern, annotations))
+                for start, piece in split_code(md, code, block.start_ea):
+                    blocks += 1
+                    with suppress(NotInAllSamples):
+                        pattern, annotations = generate_pattern(md, piece, start, settings, db, samples=samples)
+                        block_patterns.append((start, pattern, annotations))
             context = rule_context(db, "Function", func.start_ea, func.end_ea, bitness, samples)
 
         if samples:
