@@ -134,7 +134,6 @@ def render_instruction_comments(annotations: Sequence[YaraInstructionComment], m
 
 
 _HEX_TOKEN_RE = re.compile(r"\[\d+-\d+\]|[()|]|[0-9A-Fa-f?]{2}")
-_LEADING_JUMP_RE = re.compile(r"(\[\d+-\d+\])?(.*)")
 
 
 def _instruction_rows(pattern: YaraBytePattern) -> str | None:
@@ -150,7 +149,10 @@ def _instruction_rows(pattern: YaraBytePattern) -> str | None:
     for annotation in annotations:
         if not annotation.template:
             continue
-        jump, body = _LEADING_JUMP_RE.fullmatch(annotation.template).groups()
+        jump, body = "", annotation.template
+        if body.startswith("["):
+            end = body.index("]") + 1
+            jump, body = body[:end], body[end:]
         if jump and rows:
             rows[-1][1] = jump
         rows.append([" ".join(_HEX_TOKEN_RE.findall(body)), ""])
