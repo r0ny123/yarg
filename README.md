@@ -29,11 +29,11 @@ Right-click in the disassembly view and open **YarG for Yara**, or use the short
 | Selected range | `Ctrl+Alt+R` |
 | Selected function | `Ctrl+Alt+F` |
 | Selected instruction | `Ctrl+Alt+I` |
-| Selected basic block | `Ctrl+Alt+B` |
+| Selected basic block | `Ctrl+Alt+L` |
 
 A settings dialog opens first; every option has a tooltip. The finished rule is shown in a viewer with
-**Copy rule** and **Save as...**. Every rule is compiled with YARA-X and checked against the bytes it was
-built from before it is shown.
+**Copy rule** and **Save as...**. Every rule is compiled with YARA-X before it is shown, and each
+instruction's pattern is checked against that instruction's own bytes.
 
 ## Generated rules
 
@@ -70,8 +70,9 @@ rule generate_rule_bb_0000000140017611 {
 The block comment is the original code; the string below it is what the rule matches. `meta` records where
 the rule came from, and the condition starts with a magic check for the loaded file's format.
 
-A function rule has one string per basic block. It keeps the blocks with at least 8 fixed bytes and requires
-a majority of them, and warns when no block is that strong or when the function is library code or a thunk.
+A function rule has one string per basic block; a block longer than 64 instructions is split into several.
+By default it keeps the blocks with at least 8 fixed bytes and requires a majority of them. It warns when
+no block is that strong, or when the function is library code or a thunk.
 
 Two options widen a rule deliberately:
 
@@ -110,8 +111,9 @@ python benchmarks/variant_bench.py --sample a.bin --also b.bin --clean-dir /usr/
 
 With Apple clang 21 and default settings: shifted layout 16/16, changed constants 15/16, changed stack
 frames 16/16, all three 15/16, frame pointer omitted 6/16, `-Os` 3/16, and no hits on 1,941 system
-binaries. Rebuilds with different compiler flags change the code itself and are the weak spot; training on
-a second sample (`--train`, `--also`) is the remedy.
+binaries. Rebuilds with different compiler flags change the code itself and are the weak spot. Training on
+the changed-constants build (`--train keys`) raised that row and "all three" to 16/16; its effect on the
+compiler-flag rebuilds has not been measured.
 
 ## Development
 
