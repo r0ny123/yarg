@@ -112,8 +112,8 @@ python benchmarks/variant_bench.py --sample a.bin --also b.bin --clean-dir /usr/
 With Apple clang 21 and default settings: shifted layout 16/16, changed constants 15/16, changed stack
 frames 16/16, all three 15/16, frame pointer omitted 6/16, `-Os` 3/16, and no hits on 1,941 system
 binaries. Rebuilds with different compiler flags change the code itself and are the weak spot. Training on
-the changed-constants build (`--train keys`) raised that row and "all three" to 16/16; its effect on the
-compiler-flag rebuilds has not been measured.
+the changed-constants build (`--train keys`) raised that row and "all three" to 16/16 and left the two
+compiler-flag rows unchanged.
 
 ## Development
 
