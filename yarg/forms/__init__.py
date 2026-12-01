@@ -1,1 +1,1 @@
-from .settings import *
+from .settings import SettingsDialog as SettingsDialog

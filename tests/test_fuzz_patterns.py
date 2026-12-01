@@ -237,34 +237,71 @@ def test_atom_governor_leaves_single_instruction_untouched():
 # --- Step 1: REX.W precision (cRexOperandSizeFixed) -------------------------------------
 
 
-def _rex_settings(rex_fixed: bool) -> SettingsDialog:
+def _rex_settings(rex_fixed: bool, wildcard_gp: bool = True) -> SettingsDialog:
     s = SettingsDialog()
     s.cRexOperandSizeFixed.checked = rex_fixed
+    s.cGpRegistersParam.checked = wildcard_gp
+    s.check_all_gp(wildcard_gp)
     # Keep branch/disp variants off so the REX template is the only thing under test.
     s.cBranchEncodingVariants.checked = False
     s.cStackDispSizeVariants.checked = False
     return s
 
 
-def test_rex_w1_fixed_emits_high_nibble_alternation():
-    # 48 8B 45 FC = mov rax, qword ptr [rbp-4]; REX=0x48 (W=1). Holding W fixed keeps the
-    # high half of the low nibble {8..F}, leaving R/X/B free.
-    assert _patternize(b"\x48\x8b\x45\xfc", _rex_settings(True), bits=64) == "(48|49|4A|4B|4C|4D|4E|4F)8B45FC"
+_REG_ANY_RBP_DISP8 = "(45|4D|55|5D|65|6D|75|7D)"
 
 
-def test_rex_w0_fixed_emits_low_nibble_alternation():
-    # 44 8B 45 FC = mov r8d, dword ptr [rbp-4]; REX=0x44 (W=0). W fixed keeps {0..7}.
-    assert _patternize(b"\x44\x8b\x45\xfc", _rex_settings(True), bits=64) == "(40|41|42|43|44|45|46|47)8B45FC"
+def test_rex_is_literal_when_no_register_field_is_wildcarded():
+    # 48 8B 45 FC = mov rax, qword ptr [rbp-4]. With every register field held, freeing a REX
+    # extension bit would only admit a different register, so the byte stays literal.
+    for rex_fixed in (True, False):
+        assert _patternize(b"\x48\x8b\x45\xfc", _rex_settings(rex_fixed, wildcard_gp=False), bits=64) == "488B45FC"
 
 
-def test_rex_off_keeps_full_nibble_wildcard():
-    # With the setting off, both W=1 and W=0 collapse to the original `4?` (conflating them).
-    assert _patternize(b"\x48\x8b\x45\xfc", _rex_settings(False), bits=64) == "4?8B45FC"
-    assert _patternize(b"\x44\x8b\x45\xfc", _rex_settings(False), bits=64) == "4?8B45FC"
+def test_rex_frees_only_the_extension_bit_of_the_wildcarded_field():
+    # The ModR/M reg field (rax) is wildcarded and the rbp base is held: only REX.R varies.
+    pat = _patternize(b"\x48\x8b\x45\xfc", _rex_settings(True), bits=64)
+    assert pat == f"(48|4C)8B{_REG_ANY_RBP_DISP8}FC"
+
+
+def test_rex_w0_stays_w0_when_fixed():
+    # 44 8B 45 FC = mov r8d, dword ptr [rbp-4]; REX=0x44 (W=0, R=1).
+    pat = _patternize(b"\x44\x8b\x45\xfc", _rex_settings(True), bits=64)
+    assert pat == f"(40|44)8B{_REG_ANY_RBP_DISP8}FC"
+
+
+def test_rex_w_varies_with_the_registers_when_not_fixed():
+    pat = _patternize(b"\x48\x8b\x45\xfc", _rex_settings(False), bits=64)
+    assert pat == f"(40|44|48|4C)8B{_REG_ANY_RBP_DISP8}FC"
+
+
+def test_rex_reg_reg_frees_r_and_b():
+    # 48 89 C8 = mov rax, rcx: both ModR/M register fields are wildcarded, no SIB so X is held.
+    assert _patternize(b"\x48\x89\xc8", _rex_settings(True), bits=64) == "(48|49|4C|4D)89(C?|D?|E?|F?)"
+
+
+def test_rex_opcode_register_frees_b():
+    # 41 50 = push r8: the register lives in the opcode's low bits, extended by REX.B.
+    assert _patternize(b"\x41\x50", _rex_settings(True), bits=64) == "(40|41)(50|51|52|53|54|55|56|57)"
+
+
+def test_register_opcode_wildcards_only_the_register_bits():
+    # Bit 3 of a +r opcode selects the operation, so `push ebx` must never match a `pop`,
+    # nor `mov bl, imm8` a `mov ebx, imm32`.
+    s = _rex_settings(True)
+    assert _patternize(b"\x53", s) == "(50|51|52|53|54|55|56|57)"
+    assert _patternize(b"\x5b", s) == "(58|59|5A|5B|5C|5D|5E|5F)"
+    assert _patternize(b"\xb3\x01", s) == "(B0|B1|B2|B3|B4|B5|B6|B7)01"
+
+
+def test_register_opcode_is_literal_when_its_register_is_held():
+    assert _patternize(b"\x53", _rex_settings(True, wildcard_gp=False)) == "53"
+    # ebp is a stack register, which GP wildcarding does not cover.
+    assert _patternize(b"\x55", _rex_settings(True)) == "55"
 
 
 def test_rex_template_self_matches_source_bytes():
-    for code in (b"\x48\x8b\x45\xfc", b"\x44\x8b\x45\xfc"):
+    for code in (b"\x48\x8b\x45\xfc", b"\x44\x8b\x45\xfc", b"\x48\x89\xc8", b"\x41\x50"):
         pat = _patternize(code, _rex_settings(True), bits=64)
         assert re.fullmatch(_pattern_to_regex(pat), code.hex().upper()), (code, pat)
 
@@ -289,9 +326,9 @@ def test_rbp_disp8_emits_disp32_mod10_alternate():
     assert _patternize(b"\x89\x45\xfc", _disp_settings(), bits=32) == "89(45??|85????????)"
 
 
-def test_rbp_disp8_literal_displacement_is_sign_extended():
-    # With displacement wildcarding off, the disp8 0xFC (-4) sign-extends to FCFFFFFF.
-    assert _patternize(b"\x89\x45\xfc", _disp_settings(wildcard_disp=False), bits=32) == "89(45FC|85FCFFFFFF)"
+def test_literal_displacement_gets_no_size_variant():
+    # A held displacement has one canonical size, so only a wildcarded one is paired.
+    assert _patternize(b"\x89\x45\xfc", _disp_settings(wildcard_disp=False), bits=32) == "8945FC"
 
 
 def test_rsp_sib_disp8_keeps_sib_byte_and_flips_mod():
@@ -305,9 +342,9 @@ def test_rbp_disp32_emits_disp8_alternate_when_in_int8_range():
     assert _patternize(b"\x8b\x85\xfc\xff\xff\xff", _disp_settings(), bits=32) == "8B(85????????|45??)"
 
 
-def test_rbp_disp32_out_of_int8_range_has_no_alternate():
-    # [ebp+0x200] cannot be re-encoded as disp8, so the single native encoding stands.
-    assert _patternize(b"\x8b\x85\x00\x02\x00\x00", _disp_settings(), bits=32) == "8B85????????"
+def test_rbp_disp32_out_of_int8_range_still_pairs_with_disp8():
+    # [ebp+0x200]: the displacement is wildcarded, so a smaller frame's disp8 slot must match too.
+    assert _patternize(b"\x8b\x85\x00\x02\x00\x00", _disp_settings(), bits=32) == "8B(85????????|45??)"
 
 
 def test_non_stack_base_gets_no_disp_variant():
@@ -319,12 +356,12 @@ def test_disp_variant_disabled_keeps_single_encoding():
     assert _patternize(b"\x89\x45\xfc", _disp_settings(variants=False), bits=32) == "8945??"
 
 
-def test_rex_w_and_disp_variant_compose():
-    # 48 89 45 FC = mov [rbp-4], rax. REX.W fixed wraps the REX byte; the disp variant wraps
-    # the mem tail independently.
+def test_rex_and_disp_variant_compose():
+    # 48 89 45 FC = mov [rbp-4], rax. Registers are held, so REX is literal; the disp variant
+    # wraps the mem tail independently.
     s = _disp_settings()
     s.cRexOperandSizeFixed.checked = True
-    assert _patternize(b"\x48\x89\x45\xfc", s, bits=64) == "(48|49|4A|4B|4C|4D|4E|4F)89(45??|85????????)"
+    assert _patternize(b"\x48\x89\x45\xfc", s, bits=64) == "4889(45??|85????????)"
 
 
 def test_disp_variants_self_match_source_bytes():
@@ -339,64 +376,6 @@ def test_disp_variants_self_match_source_bytes():
         assert re.fullmatch(_pattern_to_regex(pat), code.hex().upper()), (code, pat)
 
 
-# --- R2: accumulator short/generic encoding variants (cAccumulatorEncodingVariants) ------
-
-
-def _accum_settings(on: bool = True) -> SettingsDialog:
-    """Settings for accumulator variant tests: all immediate wildcarding OFF so strings are deterministic."""
-    s = SettingsDialog()
-    s.cAccumulatorEncodingVariants.checked = on
-    s.cImmediateParam.checked = False
-    s.cGpImmParam.checked = False
-    s.cSImmParam.checked = False
-    s.cBranchEncodingVariants.checked = False
-    s.cStackDispSizeVariants.checked = False
-    s.cRexOperandSizeFixed.checked = False
-    return s
-
-
-def test_accum_add_eax_imm32_emits_three_forms():
-    # add eax,0x10 (05 10 00 00 00) -> native | 81 /0 | 83 /0  (0x10 fits int8)
-    pat = _patternize(b"\x05\x10\x00\x00\x00", _accum_settings(), bits=32)
-    assert pat == "(0510000000|81C010000000|83C010)"
-
-
-def test_accum_add_al_imm8_emits_two_forms():
-    # add al,5 (04 05) -> native | 80 /0
-    pat = _patternize(b"\x04\x05", _accum_settings(), bits=32)
-    assert pat == "(0405|80C005)"
-
-
-def test_accum_test_eax_imm32_emits_two_forms_no_83():
-    # test eax,0x10 (A9 10 00 00 00) -> native | F7 /0  (TEST has no 83 form)
-    pat = _patternize(b"\xa9\x10\x00\x00\x00", _accum_settings(), bits=32)
-    assert pat == "(A910000000|F7C010000000)"
-
-
-def test_accum_test_al_imm8_emits_two_forms():
-    # test al,5 (A8 05) -> native | F6 /0
-    pat = _patternize(b"\xa8\x05", _accum_settings(), bits=32)
-    assert pat == "(A805|F6C005)"
-
-
-def test_accum_add_rax_rex_w_emits_alternation_inside_rex_template():
-    # add rax,0x10 (48 05 10 00 00 00) -> REX nibble-wildcard wraps the alternation
-    pat = _patternize(b"\x48\x05\x10\x00\x00\x00", _accum_settings(), bits=64)
-    assert pat == "4?(0510000000|81C010000000|83C010)"
-
-
-def test_accum_cmp_al_imm8_uses_correct_modrm_digit():
-    # cmp al,5 (3C 05) -> generic uses 80 /7 = 80 F8; digit=7 -> ModRM=0xC0|(7<<3)=0xF8
-    pat = _patternize(b"\x3c\x05", _accum_settings(), bits=32)
-    assert pat == "(3C05|80F805)"
-
-
-def test_accum_cmp_eax_imm32_three_forms():
-    # cmp eax,0x10 (3D 10 00 00 00) -> native | 81 /7 | 83 /7
-    pat = _patternize(b"\x3d\x10\x00\x00\x00", _accum_settings(), bits=32)
-    assert pat == "(3D10000000|81F810000000|83F810)"
-
-
 # --- Review regressions: alternates must be valid YARA and the correct width --------------
 
 
@@ -406,11 +385,11 @@ def _compiles(pattern: str) -> None:
     build_yara_rule("regression_rule", [YaraBytePattern("$code", pattern)], "$code")
 
 
-def test_rex_w_fixed_alternation_is_whole_byte_and_compiles():
-    # P1: REX.W-fixed must enumerate whole bytes (48|49|...), not a nibble literal + nibble
-    # alternation 4(8|9|...), which is invalid YARA and is rejected by yara_x.compile.
+def test_rex_alternation_is_whole_byte_and_compiles():
+    # A partial REX nibble must enumerate whole bytes (48|4C), not a nibble literal plus a
+    # nibble alternation 4(8|C), which is invalid YARA and is rejected by yara_x.compile.
     pat = _patternize(b"\x48\x8b\x45\xfc", _rex_settings(True), bits=64)
-    assert pat == "(48|49|4A|4B|4C|4D|4E|4F)8B45FC"
+    assert pat.startswith("(48|4C)8B")
     _compiles(pat)
 
 
@@ -463,36 +442,6 @@ def test_featured_blocks_compile_as_yara():
         _compiles(pat)
         compiled += 1
     assert compiled > 50
-
-
-def test_accum_zbit_large_imm_has_no_83_form():
-    # sub eax,0x200 (2D 00 02 00 00) -> 0x200=512 does not fit int8 -> no 83 form
-    pat = _patternize(b"\x2d\x00\x02\x00\x00", _accum_settings(), bits=32)
-    assert pat == "(2D00020000|81E800020000)"
-
-
-def test_accum_disabled_emits_single_encoding():
-    # With the setting off, only the native form is emitted (no alternation, no parens).
-    assert _patternize(b"\x04\x05", _accum_settings(on=False), bits=32) == "0405"
-    assert _patternize(b"\x05\x10\x00\x00\x00", _accum_settings(on=False), bits=32) == "0510000000"
-    assert _patternize(b"\xa9\x10\x00\x00\x00", _accum_settings(on=False), bits=32) == "A910000000"
-
-
-def test_accum_variants_self_match_source_bytes():
-    # The native form must match its own source bytes for every case.
-    cases = [
-        (b"\x04\x05", 32),  # add al, 5
-        (b"\x05\x10\x00\x00\x00", 32),  # add eax, 0x10
-        (b"\xa8\x05", 32),  # test al, 5
-        (b"\xa9\x10\x00\x00\x00", 32),  # test eax, 0x10
-        (b"\x3c\x05", 32),  # cmp al, 5
-        (b"\x3d\x10\x00\x00\x00", 32),  # cmp eax, 0x10
-        (b"\x48\x05\x10\x00\x00\x00", 64),  # add rax, 0x10
-        (b"\x2d\x00\x02\x00\x00", 32),  # sub eax, 0x200 (no 83 form)
-    ]
-    for code, bits in cases:
-        pat = _patternize(code, _accum_settings(), bits=bits)
-        assert re.fullmatch(_pattern_to_regex(pat), code.hex().upper()), (code.hex(), pat)
 
 
 # --- R5: inter-instruction gap wildcards (cInterInstructionGaps) --------------------------
@@ -558,6 +507,98 @@ def test_gapped_rule_compiles_via_yara_x():
         "$gap_test",
     )
     assert "test_gap_rule" in rule
+
+
+def test_annotation_templates_add_up_to_the_pattern():
+    code = b"\x55\x8b\xec\x74\x05\x8b\x45\x08\xc3"
+    for gaps in (False, True):
+        md = Cs(CS_ARCH_X86, CS_MODE_32)
+        md.detail = True
+        _set_bitness(32)
+        result = create_pattern_from_code(md, code, 0x401000, _gap_settings(gaps=gaps))
+        assert "".join(annotation.template for annotation in result.annotations) == result.pattern
+
+
+# --- skipped instructions -------------------------------------------------------------------
+
+
+def _skip_pattern(code: bytes, skip, gaps: bool = False):
+    md = Cs(CS_ARCH_X86, CS_MODE_32)
+    md.detail = True
+    _set_bitness(32)
+    return create_pattern_from_code(md, code, 0x401000, _gap_settings(gaps=gaps), skip=skip)
+
+
+# push ebp; mov ebp, esp; nop; nop; mov eax, [ebp+8]; ret
+_SKIP_CODE = b"\x55\x8b\xec\x90\x90\x8b\x45\x08\xc3"
+
+
+def test_a_skipped_run_becomes_one_jump_between_its_neighbours():
+    result = _skip_pattern(_SKIP_CODE, [False, False, True, True, False, False])
+    # Two skipped bytes plus the slack of 4.
+    assert result.pattern == "558BEC[0-6]8B4508C3"
+    assert [annotation.template for annotation in result.annotations] == ["55", "8BEC", "", "", "[0-6]8B4508", "C3"]
+
+
+def test_skipped_instructions_at_either_end_leave_no_jump():
+    result = _skip_pattern(_SKIP_CODE, [True, False, False, False, False, True])
+    assert result.pattern == "8BEC90908B4508"
+    assert not result.pattern.startswith("[") and not result.pattern.endswith("]")
+
+
+def test_skipping_composes_with_inter_instruction_gaps():
+    result = _skip_pattern(_SKIP_CODE, [False, False, True, True, False, False], gaps=True)
+    assert result.pattern == f"55{_GAP}8BEC[0-6]8B4508{_GAP}C3"
+    assert "][" not in result.pattern
+
+
+def test_skipping_everything_is_ignored():
+    assert _skip_pattern(_SKIP_CODE, [True] * 6).pattern == _skip_pattern(_SKIP_CODE, None).pattern
+
+
+def test_skipped_patterns_still_match_their_source_and_compile():
+    rng = random.Random(0xA11CE)
+    for _ in range(200):
+        skip = [rng.random() < 0.4 for _ in range(6)]
+        result = _skip_pattern(_SKIP_CODE, skip)
+        assert re.fullmatch(_pattern_to_regex(result.pattern), _SKIP_CODE.hex().upper()) or any(skip[:1] + skip[-1:])
+        assert re.search(_pattern_to_regex(result.pattern), _SKIP_CODE.hex().upper()), (skip, result.pattern)
+        assert "".join(annotation.template for annotation in result.annotations) == result.pattern
+
+
+def test_generic_flags_mark_branches_and_instructions_without_fixed_bytes():
+    md = Cs(CS_ARCH_X86, CS_MODE_32)
+    md.detail = True
+    _set_bitness(32)
+    settings = SettingsDialog()
+    settings.set_default_check_box_values()
+    # mov eax, ecx; cmp eax, 0x12345678; jz +5; call +0
+    code = b"\x8b\xc1\x3d\x78\x56\x34\x12\x74\x05\xe8\x00\x00\x00\x00"
+    assert create_pattern_from_code(md, code, 0x401000, settings).generic == [True, False, True, True]
+
+
+def test_loosened_settings_leave_the_original_untouched():
+    from yarg.builder import loosened_settings
+
+    settings = SettingsDialog()
+    settings.set_default_check_box_values()
+    before = {name: control.checked for name, control in settings._named_controls()}, list(settings.gp_regs)
+    loose = loosened_settings(settings)
+
+    assert loose.cImmediateParam.checked and loose.cSRegistersParam.checked and loose.sp_regs
+    assert before == ({name: control.checked for name, control in settings._named_controls()}, list(settings.gp_regs))
+
+
+def test_split_code_cuts_long_code_on_instruction_boundaries():
+    from yarg.builder import split_code
+
+    md = Cs(CS_ARCH_X86, CS_MODE_32)
+    code = b"\x8b\x45\x08" * 5 + b"\xc3"  # five 3-byte instructions and a ret
+    pieces = split_code(md, code, 0x401000, limit=2)
+
+    assert [address for address, _ in pieces] == [0x401000, 0x401006, 0x40100C]
+    assert b"".join(piece for _, piece in pieces) == code
+    assert split_code(md, code, 0x401000) == [(0x401000, code)]
 
 
 def test_gap_default_is_off_in_set_default():

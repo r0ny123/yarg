@@ -1,12 +1,10 @@
 from dataclasses import dataclass
 
-
 from ..utils import (
     SettingsDialog,
     generate_8bit_pattern_2_0_any,
     generate_8bit_pattern_5_0_any,
     generate_8bit_pattern_5_3_any,
-    dbg_print,
 )
 
 
@@ -44,12 +42,6 @@ class Sib:
     def value(self):
         return (self.scale << 6) | (self.index << 3) | self.base
 
-    def print(self):
-        print(f"Sib   : {self.value:02X}")
-        print(f"Scale : {self.scale:02b}")
-        print(f"Index : {self.index_ext:01b}.{self.index:03b}")
-        print(f"Base  : {self.base_ext:01b}.{self.base:03b}")
-
     def is_mem_with_base_reg(self):
         return not self.is_mem_without_base_reg()
 
@@ -62,52 +54,13 @@ class Sib:
     def is_mem_with_only_index_disp_32(self):
         return self.is_mem_with_index() and self.is_mem_without_base_reg()
 
-    def is_mem_with_base_only(self):
-        return self.mod == 0 and self.base_id not in (5, 13) and self.index_id == 4
-
-    def is_mem_with_base_only_disp(self):
-        return self.mod != 0 and self.index_id == 4
-
-    def is_mem_with_base_only_disp8(self):
-        return self.mod == 1 and self.is_mem_with_base_only_disp()
-
-    def is_mem_with_base_only_disp32(self):
-        return self.mod == 2 and self.is_mem_with_base_only_disp()
-
-    def is_mem_with_base_index_scale_only(self):
-        return self.mod == 0 and self.base_id not in (5, 13) and self.is_mem_with_index()
-
-    def is_mem_with_base_index_scale_disp(self):
-        return self.is_mem_with_base_index_scale_disp8() or self.is_mem_with_base_index_scale_disp32()
-
-    def is_mem_with_base_index_scale_disp8(self):
-        return self.mod == 1 and not self.is_mem_with_base_only_disp()
-
-    def is_mem_with_base_index_scale_disp32(self):
-        return self.mod == 2 and not self.is_mem_with_base_only_disp()
-
-    def parameterize(self, rotate_index, rotate_base, settings: SettingsDialog):
-        assert 0 <= rotate_index <= 1 and 0 <= rotate_base <= 1
-
-        generators = [
-            [self._gen_cst_scale_index_base_pattern, self._gen_cst_scale_index_pattern],
-            [self._gen_cst_scale_base_pattern, self._gen_cst_scale_pattern],
-        ]
-
-        return generators[rotate_index][rotate_base](settings)
-
-    def _gen_cst_scale_pattern(self, settings: SettingsDialog):
-        dbg_print("_gen_cst_scale_pattern()")
-        return generate_8bit_pattern_5_0_any(self.scale, settings)
-
-    def _gen_cst_scale_index_pattern(self, settings: SettingsDialog):
-        dbg_print("_gen_cst_scale_index_pattern()")
-        return generate_8bit_pattern_2_0_any(self.scale, self.index, settings)
-
-    def _gen_cst_scale_index_base_pattern(self, settings: SettingsDialog):
-        dbg_print("_gen_cst_scale_index_base_pattern()")
+    def parameterize(self, rotate_index, rotate_base, settings: SettingsDialog) -> str:
+        """Render the byte with scale fixed and the index and/or base field wildcarded."""
+        if rotate_index and rotate_base:
+            return generate_8bit_pattern_5_0_any(self.scale)
+        if rotate_index:
+            return generate_8bit_pattern_5_3_any(self.scale, self.base, settings)
+        if rotate_base:
+            # With mod=00, base=101 means "no base, disp32 follows", which changes the length.
+            return generate_8bit_pattern_2_0_any(self.scale, self.index, settings, (5,) if self.mod == 0 else ())
         return f"{self.value:02X}"
-
-    def _gen_cst_scale_base_pattern(self, settings: SettingsDialog):
-        dbg_print("_gen_cst_scale_base_pattern()")
-        return generate_8bit_pattern_5_3_any(self.scale, self.base, settings)

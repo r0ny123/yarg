@@ -4,6 +4,51 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [1.2.0] - 2026-12-01
+
+### Added
+- A warning when the code a rule is built from lies in a function IDA recognised as library code or as a thunk, since other programs contain the same code.
+- "Also match other samples": choose other files of the same family and each pattern is loosened only where needed to match all of them too. Starting from every operand wildcarded, each instruction is tightened back to the normal template as long as the pattern still matches every sample; code the samples do not share is left out. A function rule is refused if no shared block keeps 8 or more fixed bytes. The other samples' SHA-256 hashes are recorded in `meta`. Measured on two variants of one malware family: 295 functions got a rule matching both, against 202 from a single sample, with 4 rules (previously 3) hitting about 1,650 unrelated files. The benchmark gains `--train` and `--also` for this.
+- "Choose which instructions to keep" for selection and basic-block rules: a list of the instructions with checkboxes, where each run you leave out becomes one bounded jump. Generic instructions (relative branches and those with fewer than two fixed bytes once masked) start unticked as a suggestion. If the result no longer matches the selected code, the rule is refused with an explanation.
+- Rules carry a `meta` section: a description naming the function, the sample's SHA-256, the address range and bitness, the generator version and the date.
+- The condition starts with a magic check for the loaded file's format (PE, ELF or Mach-O); raw and unknown formats get none.
+- Each string is preceded by the original code as an aligned `address | bytes | disassembly` table, with left-out instructions flagged, and the pattern is laid out one kept instruction per line with any jump aligned at the end of the line.
+- `benchmarks/variant_bench.py`: builds a C corpus several ways and reports how many function rules from the base build still match each rebuild, and how many unrelated files they hit. `--sample FILE` checks that every function of a real binary yields a rule that compiles and matches it.
+- An integration test that runs the benchmark against a real IDA database through idalib; it is skipped where idalib is not installed.
+- Creating a function rule now warns when no basic block has 8 or more fixed bytes. Such a rule is generic: on a real sample, the one function in 40 without a strong block matched 1,029 of 1,654 unrelated files, while the other 39 matched none.
+- Every option in the settings dialog has a tooltip that says what it does and when to use it, and a "Restore Defaults" button resets the dialog.
+- The settings accepted for one rule are offered again for the next one in the same IDA session, instead of resetting to defaults every time.
+- The generated-rule tab has "Copy rule" and "Save as..." buttons.
+
+### Changed
+- Settings dialog labels are plain language ("Wildcard general-purpose registers" instead of "GP registers parametrisation"); the options and their defaults are unchanged.
+- Weighted block voting now keeps the basic blocks with at least 8 fixed bytes and requires a majority of them, instead of nearly every block with a 2-byte run. On a benchmark of one program rebuilt with shifted layout, changed constants and changed stack frames, function rules matched 15 of 16 functions (previously 12) with no hits on about 1,900 unrelated binaries. Functions without such a block keep the previous strict threshold.
+- The atom governor now restores an instruction's registers and encoding variants but keeps its addresses, offsets and immediates masked. It used to relock the longest instruction to literal bytes, which was usually the one holding an address, so the block stopped matching once the binary's layout shifted. Literal bytes remain the last resort.
+- A wildcarded base register no longer includes the ModR/M and SIB escape encodings (`rm=100`, and `rm=101` or `base=101` with `mod=00`), which are not registers and change the instruction's length.
+- The REX prefix is now literal unless a register field of the instruction is wildcarded, and each register-extension bit (`R`/`X`/`B`) varies only when the ModR/M, SIB or opcode register field it extends is wildcarded. Previously `R`/`X`/`B` always varied, so `sub rsp, 28h` became `(48|49|…|4F)83EC??`, which also matched `sub r12, …` and broke the fixed-byte run YARA uses as a scan atom. With "Hold REX.W fixed" off, `REX.W` now varies only together with the registers.
+- Stack-frame disp8/disp32 size variants are emitted only when the stack displacement is wildcarded, and then in both directions regardless of the observed value: `[ebp-0x120]` now also matches a disp8 slot. A literal displacement keeps its single canonical encoding.
+- Bumped the `yara-x` dependency from 1.17.0 to 1.25.0.
+- Bumped `ida-domain` from 0.5.0 to 0.6.0, and the development `idapro` pin from 0.0.9 to 0.0.11 (0.6.0 requires `idapro>=0.0.10`).
+- The four rule-generation actions share one handler base instead of repeating the bitness check, disassembler setup, settings dialog and database guard; warning texts and rule names are unchanged.
+- Internal cleanup of the pattern engine with no change in generated patterns: explicit imports, one shared helper for "wildcard all but the last N bytes", and removal of the unused debug-print machinery and unused ModR/M/SIB predicates.
+
+### Fixed
+- A basic block of more than about a thousand instructions (straight-line obfuscated code) produced a hex string that yara-x compiles but never matches, so the rule did not match its own sample. Function rules now split a block into strings of at most 64 instructions, and a selection or basic-block rule that long is refused with an explanation.
+- Stripping trailing wildcards could leave a pattern ending in a jump token, which yara-x rejects; the trailing jump is stripped as well.
+- A 32-bit displacement after a `66` prefix (for example `movdqa xmm3, [rip+…]`) was read as 2 bytes, so the instruction fell back to literal bytes and its address was never masked. The displacement is now taken from the instruction layout rather than the disassembler's size field.
+- The plugin manifest declared `idaVersions` as the deprecated list `["9.3"]`, which the Hex-Rays plugin manager reads as exactly 9.3, so the plugin was not offered on IDA 9.4 or 9.5. It is now the version spec `>=9.3`.
+- With no selection, "create rule from selection" reported "Selected range read failed" for an invalid address instead of "Selected range is invalid": the success flag of `read_range_selection` was ignored.
+- In library mode, an exception raised while the database was open was silently swallowed by a `return` inside a `finally` block.
+- Generated-rule tabs were never closed on plugin unload or reload: `PluginForm.Close()` was called without its required `options` argument and the resulting `TypeError` was suppressed.
+- The 16-bit `DI` register was missing from the DI register group, so `di` operands were never wildcarded while `si` operands were.
+- Plugin cleanup could raise `AttributeError` when run a second time after a reload.
+- `PUSH`/`POP`, `INC`/`DEC`, `XCHG` and `MOV reg, imm` opcodes that embed a register were wildcarded as a whole low nibble (`5?`, `4?`, `9?`, `B?`). Bit 3 of that nibble selects the operation, so a `push ebx` pattern also matched `pop ebx`, and `mov bl, imm8` matched `mov ebx, …` with the wrong immediate length. Only the three register bits vary now, and only when the register is selected for parameterization; otherwise the opcode stays literal, as ModR/M registers already did.
+
+### Removed
+- Accumulator ↔ generic-ModR/M encoding variants and the "Accumulator encoding variants" setting. The generic alternates were pinned to the accumulator register (`81 C0 …`), an encoding compilers do not emit, and the alternation removed every fixed byte from the instruction.
+
 ## [1.1.0] - 2026-06-11
 
 ### Added

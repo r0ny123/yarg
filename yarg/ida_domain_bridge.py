@@ -11,36 +11,22 @@ def current_database():
         yield db
     finally:
         if _is_ida_library_mode():
-            close = getattr(db, "close", None)
-            if close is not None:
+            if (close := getattr(db, "close", None)) is not None:
                 close()
-            return
-
-        unhook = getattr(db, "unhook", None)
-        if unhook is not None:
+        elif (unhook := getattr(db, "unhook", None)) is not None:
             unhook()
 
 
 def _is_ida_library_mode() -> bool:
-    ida_kernwin = None
     try:
-        import ida_kernwin as imported_ida_kernwin
-
-        ida_kernwin = imported_ida_kernwin
+        import ida_kernwin
     except ImportError:
         try:
-            from ida_domain import database as ida_database
-
-            ida_kernwin = getattr(ida_database, "ida_kernwin", None)
+            from ida_domain.database import ida_kernwin
         except Exception:
-            ida_kernwin = None
-
-    is_ida_library = getattr(ida_kernwin, "is_ida_library", None)
-    if is_ida_library is None:
-        return False
-
+            return False
     try:
-        return bool(is_ida_library())
+        return bool(ida_kernwin.is_ida_library())
     except Exception:
         return False
 
@@ -48,19 +34,43 @@ def _is_ida_library_mode() -> bool:
 def _database_cls():
     global Database
     if Database is None:
-        from ida_domain import Database as imported_database
-
-        Database = imported_database
+        from ida_domain import Database
     return Database
 
 
 def _flowchart_cls():
     global FlowChart
     if FlowChart is None:
-        from ida_domain.flowchart import FlowChart as imported_flowchart
-
-        FlowChart = imported_flowchart
+        from ida_domain.flowchart import FlowChart
     return FlowChart
+
+
+# Leading magic per file format, as IDA names the format. CAFEBABE is a fat Mach-O.
+_FILE_TYPE_GUARDS = (
+    ("Portable executable", "uint16(0) == 0x5A4D"),
+    ("ELF", "uint32(0) == 0x464C457F"),
+    ("Mach-O", "(uint32(0) == 0xFEEDFACF or uint32(0) == 0xFEEDFACE or uint32(0) == 0xBEBAFECA)"),
+)
+
+
+def file_type_guard(db) -> str:
+    """YARA check for the magic of the loaded file's format, or ``""`` for raw and unknown formats."""
+    file_format = str(db.format)
+    return next((guard for name, guard in _FILE_TYPE_GUARDS if name in file_format), "")
+
+
+def function_name(db, ea) -> str:
+    func = get_function_at(db, ea)
+    return str(db.functions.get_name(func)) if func else ""
+
+
+def is_library_code(db, ea) -> bool:
+    """Whether ``ea`` lies in a function IDA recognised as library code or as a thunk."""
+    func = get_function_at(db, ea)
+    if not func:
+        return False
+    flags = db.functions.get_flags(func)
+    return bool(flags & (type(flags).LIB | type(flags).THUNK))
 
 
 def get_function_at(db, ea):
@@ -72,14 +82,10 @@ def iter_basic_blocks(db, func):
 
 
 def has_xrefs_to(db, ea: int) -> bool:
-    if db is None or not hasattr(db, "xrefs"):
-        return False
-
-    xrefs_api = db.xrefs
-    refs_to = getattr(xrefs_api, "to_ea", None) or getattr(xrefs_api, "to", None)
+    xrefs = getattr(db, "xrefs", None)
+    refs_to = getattr(xrefs, "to_ea", None) or getattr(xrefs, "to", None)
     if refs_to is None:
         return False
-
     try:
         return any(True for _ in refs_to(ea))
     except Exception:

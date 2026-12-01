@@ -1,12 +1,81 @@
 from dataclasses import dataclass
 
+from capstone import x86_const
 from PySide6 import QtCore, QtWidgets
-from capstone.x86_const import *
+
+
+def _regs(names: str) -> tuple[int, ...]:
+    return tuple(getattr(x86_const, f"X86_REG_{name}") for name in names.split())
+
+
+_AX = _regs("AH AL AX EAX RAX")
+_DX = _regs("DH DL DX EDX RDX")
+_CX = _regs("CH CL CX ECX RCX")
+_BX = _regs("BH BL BX EBX RBX")
+_SI = _regs("SIL SI ESI RSI")
+_DI = _regs("DIL DI EDI RDI")
+_SP = _regs("SPL SP ESP RSP")
+_BP = _regs("BPL BP EBP RBP")
+_R8 = _regs("R8B R8W R8D R8")
+_R9 = _regs("R9B R9W R9D R9")
+_R10 = _regs("R10B R10W R10D R10")
+_R11 = _regs("R11B R11W R11D R11")
+_R12 = _regs("R12B R12W R12D R12")
+_R13 = _regs("R13B R13W R13D R13")
+_R14 = _regs("R14B R14W R14D R14")
+_R15 = _regs("R15B R15W R15D R15")
 
 
 @dataclass
 class _CheckControl:
     checked: bool = False
+
+
+def _with_regs(current, regs, include):
+    return list(dict.fromkeys([*current, *regs])) if include else [x for x in current if x not in regs]
+
+
+_KEEP_HIGH_BYTES_TIP = (
+    "Addresses in one binary usually share their high bytes. Keeping them makes the rule "
+    "stricter; wildcarding everything survives a rebuild at a different base."
+)
+
+# Tooltip per option, keyed by the name of its control attribute.
+_TIPS = {
+    "cGpRegistersParam": "A rebuilt variant often uses different registers for the same code. "
+    "Ticked registers match any register in that position.",
+    "cSRegistersParam": "Also let SP/BP positions match any register. Rarely needed: compilers "
+    "use the stack registers the same way across builds.",
+    "cFoldSameLow4bit": "Write a complete set of 16 alternatives as one nibble wildcard, e.g. 5?. "
+    "Shorter rule, same matches.",
+    "cFoldSameHigh4bit": "Write a complete set of 16 alternatives as one nibble wildcard, e.g. ?5. "
+    "Shorter rule, same matches.",
+    "cStripWildCards": "Drop wildcard bytes at the end of a pattern; they match anything anyway.",
+    "cBranchEncodingVariants": "A jump is encoded short or near depending on how far the target is. "
+    "Match both, so the rule survives code moving around.",
+    "cWeightedBlockVoting": "Function rules use only basic blocks with at least 8 fixed bytes and "
+    "need a majority of them. Fewer false positives and more variants matched.",
+    "cAtomGovernor": "YARA needs a few fixed bytes per pattern to scan quickly. If wildcards leave "
+    "none, hold the registers of one instruction fixed.",
+    "cRexOperandSizeFixed": "Stop a 64-bit operation from also matching its 32-bit form.",
+    "cStackDispSizeVariants": "A local variable's offset is stored in 1 or 4 bytes depending on the "
+    "frame size. Match both, so the rule survives a changed stack frame.",
+    "cInterInstructionGaps": "Tolerate padding or junk inserted between instructions. Makes rules "
+    "looser, so it is off by default.",
+    "cPickInstructions": "Show the instructions and let you untick the ones to leave out. Each "
+    "run you leave out becomes a jump, so the rule anchors on the distinctive instructions and "
+    "survives the code between them changing. Generic instructions start unticked.",
+    "cMultiSample": "Pick other samples of the same family. Each pattern is loosened only where "
+    "needed to match all of them too, and code they do not share is left out, so the rule covers "
+    "the variants you have without wildcarding everything.",
+    "cImmediateParam": "Match any value for every constant. Use when keys or sizes change between "
+    "variants; it removes many fixed bytes.",
+    "cSImmParam": "Match any value for constants added to or subtracted from SP/BP (the frame size).",
+    "cGpImmParam": "Match any value for constants used with a general-purpose register.",
+    "cSDisplacementParam": "Match any offset for local variables and stack arguments.",
+    "cGpDisplacementParam": "Match any offset from a general-purpose register, e.g. structure fields. "
+    "Field offsets are often characteristic, so this is off by default.",
+}
 
 
 class SettingsDialog:
@@ -31,9 +100,9 @@ class SettingsDialog:
         self.cAtomGovernor = _CheckControl()
         self.cRexOperandSizeFixed = _CheckControl()
         self.cStackDispSizeVariants = _CheckControl()
-        self.cAccumulatorEncodingVariants = _CheckControl()
         self.cInterInstructionGaps = _CheckControl()
-        self.cTrackBasicBlockSequences = _CheckControl()
+        self.cPickInstructions = _CheckControl()
+        self.cMultiSample = _CheckControl()
         self.cImmediateParam = _CheckControl()
         self.cGpImmParam = _CheckControl()
         self.cSImmParam = _CheckControl()
@@ -56,23 +125,25 @@ class SettingsDialog:
         self.iR14 = _CheckControl()
         self.iR15 = _CheckControl()
 
-        self.gp_chk_regs = [
-            self.iAX,
-            self.iDX,
-            self.iCX,
-            self.iBX,
-            self.iSI,
-            self.iDI,
-            self.iR8,
-            self.iR9,
-            self.iR10,
-            self.iR11,
-            self.iR12,
-            self.iR13,
-            self.iR14,
-            self.iR15,
+        self._gp_groups = [
+            (self.iAX, _AX),
+            (self.iDX, _DX),
+            (self.iCX, _CX),
+            (self.iBX, _BX),
+            (self.iSI, _SI),
+            (self.iDI, _DI),
+            (self.iR8, _R8),
+            (self.iR9, _R9),
+            (self.iR10, _R10),
+            (self.iR11, _R11),
+            (self.iR12, _R12),
+            (self.iR13, _R13),
+            (self.iR14, _R14),
+            (self.iR15, _R15),
         ]
-        self.sp_chk_regs = [self.iSP, self.iBP]
+        self._sp_groups = [(self.iSP, _SP), (self.iBP, _BP)]
+        self.gp_chk_regs = [control for control, _ in self._gp_groups]
+        self.sp_chk_regs = [control for control, _ in self._sp_groups]
         self._checkbox_widgets = {}
         self._address_buttons = []
         self._offset_buttons = []
@@ -82,7 +153,7 @@ class SettingsDialog:
 
     def Execute(self):
         dialog = QtWidgets.QDialog()
-        dialog.setWindowTitle(f"Code pattern generator for IDA. v{self.version}")
+        dialog.setWindowTitle(f"YarG rule settings (v{self.version})")
         dialog.setModal(True)
         dialog.setSizeGripEnabled(True)
         dialog.resize(920, 760)
@@ -96,56 +167,59 @@ class SettingsDialog:
         content_layout.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop)
 
         self._checkbox_widgets = {}
+        self._control_names = {id(control): name for name, control in self._named_controls()}
+        registers_group = self._registers_group()
+        address_group, self._address_buttons = self._radio_group(
+            "Absolute addresses",
+            [
+                "Wildcard the whole address",
+                "Keep the highest byte, wildcard the rest",
+                "Keep the two highest bytes, wildcard the rest",
+            ],
+            self.address_parameterization_mode,
+        )
+        offset_group, self._offset_buttons = self._radio_group(
+            "Relative offsets (call and jump targets, RIP-relative data)",
+            [
+                "Wildcard the whole offset",
+                "Keep the highest byte, wildcard the rest",
+                "Keep the two highest bytes, wildcard the rest",
+            ],
+            self.offset_parameterization_mode,
+        )
         for group in (
-            self._registers_group(),
-            self._radio_group(
-                "Address",
-                [
-                    "Full address parametrisation",
-                    "Parameterize first 3 bytes of address (32bit)",
-                    "Parameterize first 2 bytes of address (32bit)",
-                ],
-                self.address_parameterization_mode,
-                "_address_buttons",
-            ),
-            self._radio_group(
-                "Code offset",
-                [
-                    "Full offset parametrisation",
-                    "Parameterize first 3 bytes of offset",
-                    "Parameterize first 2 bytes of offset",
-                ],
-                self.offset_parameterization_mode,
-                "_offset_buttons",
-            ),
+            registers_group,
+            address_group,
+            offset_group,
             self._checkbox_group(
-                "Pattern optimization",
+                "Pattern options",
                 [
-                    ("Alternatives with same low 4 bits are folding", self.cFoldSameLow4bit),
-                    ("Alternatives with same high 4 bits are folding", self.cFoldSameHigh4bit),
+                    ("Fold a full set of alternatives into X?", self.cFoldSameLow4bit),
+                    ("Fold a full set of alternatives into ?X", self.cFoldSameHigh4bit),
                     ("Strip trailing wildcards", self.cStripWildCards),
-                    ("Branch short/near encoding variants", self.cBranchEncodingVariants),
-                    ("Weighted block voting (strong blocks only)", self.cWeightedBlockVoting),
-                    ("Atom governor (keep a fixed-byte anchor per block)", self.cAtomGovernor),
-                    ("Hold REX.W fixed (operand-size precise)", self.cRexOperandSizeFixed),
-                    ("Stack-frame disp8/disp32 size variants", self.cStackDispSizeVariants),
-                    ("Accumulator short/generic encoding variants", self.cAccumulatorEncodingVariants),
-                    ("Inter-instruction gap wildcards (tolerate inserted NOPs/padding)", self.cInterInstructionGaps),
+                    ("Match both short and near branch encodings", self.cBranchEncodingVariants),
+                    ("Function rules: vote with strong blocks only", self.cWeightedBlockVoting),
+                    ("Keep a fixed-byte anchor in every block", self.cAtomGovernor),
+                    ("Keep the operand size fixed (REX.W)", self.cRexOperandSizeFixed),
+                    ("Match both 1-byte and 4-byte stack offsets", self.cStackDispSizeVariants),
+                    ("Allow up to 4 inserted bytes between instructions", self.cInterInstructionGaps),
+                    ("Choose which instructions to keep (selection and basic block)", self.cPickInstructions),
+                    ("Also match other samples (choose files)", self.cMultiSample),
                 ],
             ),
             self._checkbox_group(
-                "Immediate value",
+                "Constants",
                 [
-                    ("All constants parametrisation", self.cImmediateParam),
-                    ("SP/BP constants parametrisation", self.cSImmParam),
-                    ("GP registers constants parametrisation", self.cGpImmParam),
+                    ("Wildcard all constants", self.cImmediateParam),
+                    ("Wildcard constants used with stack registers", self.cSImmParam),
+                    ("Wildcard constants used with general-purpose registers", self.cGpImmParam),
                 ],
             ),
             self._checkbox_group(
-                "Displacement",
+                "Memory offsets",
                 [
-                    ("SP/BP displacement parametrisation", self.cSDisplacementParam),
-                    ("GP displacement parametrisation", self.cGpDisplacementParam),
+                    ("Wildcard stack-frame offsets, e.g. [rbp-8]", self.cSDisplacementParam),
+                    ("Wildcard offsets from other registers, e.g. [rax+10h]", self.cGpDisplacementParam),
                 ],
             ),
         ):
@@ -155,27 +229,25 @@ class SettingsDialog:
         scroll_area.setWidget(content)
         main_layout.addWidget(scroll_area)
 
-        buttons = QtWidgets.QDialogButtonBox(
-            QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel
-        )
+        standard = QtWidgets.QDialogButtonBox.StandardButton
+        buttons = QtWidgets.QDialogButtonBox(standard.Ok | standard.Cancel | standard.RestoreDefaults)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
+        buttons.button(standard.RestoreDefaults).clicked.connect(self._restore_defaults)
         main_layout.addWidget(buttons)
 
-        self._apply_gp_master(self.cGpRegistersParam.checked)
-        self._apply_sp_master(self.cSRegistersParam.checked)
+        self._apply_master(self.gp_chk_regs, self.cGpRegistersParam.checked)
+        self._apply_master(self.sp_chk_regs, self.cSRegistersParam.checked)
 
-        if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted:
+        try:
+            if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted:
+                return 0
+            self._sync_from_widgets()
+            return 1
+        finally:
             self._checkbox_widgets.clear()
             self._address_buttons = []
             self._offset_buttons = []
-            return 0
-
-        self._sync_from_widgets()
-        self._checkbox_widgets.clear()
-        self._address_buttons = []
-        self._offset_buttons = []
-        return 1
 
     def set_default_check_box_values(self):
         self.cGpRegistersParam.checked = self.is_gp_enabled
@@ -189,111 +261,41 @@ class SettingsDialog:
         self.cAtomGovernor.checked = True
         self.cRexOperandSizeFixed.checked = True
         self.cStackDispSizeVariants.checked = True
-        self.cAccumulatorEncodingVariants.checked = True
         self.cSDisplacementParam.checked = True
         self.check_all_gp(self.is_gp_enabled)
         self.check_all_sp(self.is_sp_enabled)
 
     def check_all_gp(self, state, update=False):
-        for control in self.gp_chk_regs:
-            control.checked = state
-        all_gp = [
-            X86_REG_AH,
-            X86_REG_AL,
-            X86_REG_AX,
-            X86_REG_EAX,
-            X86_REG_RAX,
-            X86_REG_DH,
-            X86_REG_DL,
-            X86_REG_DX,
-            X86_REG_EDX,
-            X86_REG_RDX,
-            X86_REG_CH,
-            X86_REG_CL,
-            X86_REG_CX,
-            X86_REG_ECX,
-            X86_REG_RCX,
-            X86_REG_BH,
-            X86_REG_BL,
-            X86_REG_BX,
-            X86_REG_EBX,
-            X86_REG_RBX,
-            X86_REG_SIL,
-            X86_REG_SI,
-            X86_REG_ESI,
-            X86_REG_RSI,
-            X86_REG_DIL,
-            X86_REG_EDI,
-            X86_REG_RDI,
-            X86_REG_R8B,
-            X86_REG_R8W,
-            X86_REG_R8D,
-            X86_REG_R8,
-            X86_REG_R9B,
-            X86_REG_R9W,
-            X86_REG_R9D,
-            X86_REG_R9,
-            X86_REG_R10B,
-            X86_REG_R10W,
-            X86_REG_R10D,
-            X86_REG_R10,
-            X86_REG_R11B,
-            X86_REG_R11W,
-            X86_REG_R11D,
-            X86_REG_R11,
-            X86_REG_R12B,
-            X86_REG_R12W,
-            X86_REG_R12D,
-            X86_REG_R12,
-            X86_REG_R13B,
-            X86_REG_R13W,
-            X86_REG_R13D,
-            X86_REG_R13,
-            X86_REG_R14B,
-            X86_REG_R14W,
-            X86_REG_R14D,
-            X86_REG_R14,
-            X86_REG_R15B,
-            X86_REG_R15W,
-            X86_REG_R15D,
-            X86_REG_R15,
-        ]
-        self.gp_regs = list(dict.fromkeys(self.gp_regs + all_gp)) if state else []
-        if update:
-            for control in self.gp_chk_regs:
-                self._set_widget_checked(control, state)
+        self.gp_regs = self._check_all(self._gp_groups, self.gp_regs, state, update)
 
     def check_all_sp(self, state, update=False):
-        for control in self.sp_chk_regs:
-            control.checked = state
-        all_sp = [X86_REG_SPL, X86_REG_SP, X86_REG_ESP, X86_REG_RSP, X86_REG_BPL, X86_REG_BP, X86_REG_EBP, X86_REG_RBP]
-        self.sp_regs = list(dict.fromkeys(self.sp_regs + all_sp)) if state else []
-        if update:
-            for control in self.sp_chk_regs:
-                self._set_widget_checked(control, state)
+        self.sp_regs = self._check_all(self._sp_groups, self.sp_regs, state, update)
 
     def fill_gp_collection_by_control_state(self, control, regs):
-        self.gp_regs = (
-            list(dict.fromkeys(self.gp_regs + regs)) if control.checked else [x for x in self.gp_regs if x not in regs]
-        )
+        self.gp_regs = _with_regs(self.gp_regs, regs, control.checked)
 
     def fill_sp_collection_by_control_state(self, control, regs):
-        self.sp_regs = (
-            list(dict.fromkeys(self.sp_regs + regs)) if control.checked else [x for x in self.sp_regs if x not in regs]
-        )
+        self.sp_regs = _with_regs(self.sp_regs, regs, control.checked)
+
+    def _check_all(self, groups, current, state, update):
+        for control, _ in groups:
+            control.checked = state
+            if update:
+                self._set_widget_checked(control, state)
+        return _with_regs(current, [reg for _, regs in groups for reg in regs], True) if state else []
 
     def _registers_group(self):
         group = QtWidgets.QGroupBox("Registers")
         layout = QtWidgets.QVBoxLayout(group)
-        gp_master = self._checkbox("GP registers parametrisation", self.cGpRegistersParam)
-        sp_master = self._checkbox("SP/BP registers parametrisation", self.cSRegistersParam)
-        gp_master.toggled.connect(self._apply_gp_master)
-        sp_master.toggled.connect(self._apply_sp_master)
+        gp_master = self._checkbox("Wildcard general-purpose registers", self.cGpRegistersParam)
+        sp_master = self._checkbox("Wildcard stack registers (SP/BP)", self.cSRegistersParam)
+        gp_master.toggled.connect(lambda enabled: self._apply_master(self.gp_chk_regs, enabled))
+        sp_master.toggled.connect(lambda enabled: self._apply_master(self.sp_chk_regs, enabled))
         layout.addWidget(gp_master)
         layout.addWidget(sp_master)
         layout.addWidget(
             self._selector_group(
-                "GP selector",
+                "General-purpose registers",
                 [
                     ("(E/R/H/L)AX", self.iAX),
                     ("(E/R/H/L)DX", self.iDX),
@@ -307,7 +309,7 @@ class SettingsDialog:
         )
         layout.addWidget(
             self._selector_group(
-                "GP64 selector",
+                "Extended registers (R8-R15)",
                 [
                     ("(R/D/W)R8", self.iR8),
                     ("(R/D/W)R9", self.iR9),
@@ -321,7 +323,9 @@ class SettingsDialog:
                 4,
             )
         )
-        layout.addWidget(self._selector_group("SP selector", [("(E/R/H/L)SP", self.iSP), ("(E/R/H/L)BP", self.iBP)], 2))
+        layout.addWidget(
+            self._selector_group("Stack registers", [("(E/R/H/L)SP", self.iSP), ("(E/R/H/L)BP", self.iBP)], 2)
+        )
         return group
 
     def _selector_group(self, title, controls, columns):
@@ -338,47 +342,38 @@ class SettingsDialog:
             layout.addWidget(self._checkbox(label, control))
         return group
 
-    def _radio_group(self, title, labels, checked_index, target_attr):
+    def _radio_group(self, title, labels, checked_index):
         group = QtWidgets.QGroupBox(title)
         layout = QtWidgets.QVBoxLayout(group)
         buttons = []
         for index, label in enumerate(labels):
             button = QtWidgets.QRadioButton(label)
             button.setChecked(index == checked_index)
+            button.setToolTip(_KEEP_HIGH_BYTES_TIP)
             layout.addWidget(button)
             buttons.append(button)
-        setattr(self, target_attr, buttons)
-        return group
+        return group, buttons
 
     def _checkbox(self, label, control):
         checkbox = QtWidgets.QCheckBox(label)
         checkbox.setChecked(control.checked)
+        checkbox.setToolTip(_TIPS.get(self._control_names[id(control)], ""))
         self._checkbox_widgets[id(control)] = checkbox
         return checkbox
 
     def _set_widget_checked(self, control, state):
-        widget = self._checkbox_widgets.get(id(control))
-        if widget is not None:
+        if (widget := self._checkbox_widgets.get(id(control))) is not None:
             widget.setChecked(state)
 
-    def _apply_gp_master(self, enabled):
-        for control in self.gp_chk_regs:
-            widget = self._checkbox_widgets.get(id(control))
-            if widget is not None:
-                widget.setEnabled(bool(enabled))
-                widget.setChecked(bool(enabled))
-
-    def _apply_sp_master(self, enabled):
-        for control in self.sp_chk_regs:
-            widget = self._checkbox_widgets.get(id(control))
-            if widget is not None:
+    def _apply_master(self, controls, enabled):
+        for control in controls:
+            if (widget := self._checkbox_widgets.get(id(control))) is not None:
                 widget.setEnabled(bool(enabled))
                 widget.setChecked(bool(enabled))
 
     def _sync_from_widgets(self):
-        for control in self._all_controls():
-            widget = self._checkbox_widgets.get(id(control))
-            if widget is not None:
+        for _, control in self._named_controls():
+            if (widget := self._checkbox_widgets.get(id(control))) is not None:
                 control.checked = widget.isChecked()
         self.address_parameterization_mode = self._checked_button_index(self._address_buttons)
         self.offset_parameterization_mode = self._checked_button_index(self._offset_buttons)
@@ -386,74 +381,27 @@ class SettingsDialog:
         self.is_sp_enabled = self.cSRegistersParam.checked
         self.gp_regs = []
         self.sp_regs = []
-        for control, regs, callback in self._register_groups():
-            callback(control, regs)
+        for control, regs in self._gp_groups:
+            self.fill_gp_collection_by_control_state(control, regs)
+        for control, regs in self._sp_groups:
+            self.fill_sp_collection_by_control_state(control, regs)
 
-    def _all_controls(self):
-        return [value for value in self.__dict__.values() if isinstance(value, _CheckControl)]
+    def _named_controls(self):
+        return [(name, value) for name, value in vars(self).items() if isinstance(value, _CheckControl)]
 
-    def _register_groups(self):
-        return [
-            (
-                self.iAX,
-                [X86_REG_AH, X86_REG_AL, X86_REG_AX, X86_REG_EAX, X86_REG_RAX],
-                self.fill_gp_collection_by_control_state,
-            ),
-            (
-                self.iDX,
-                [X86_REG_DH, X86_REG_DL, X86_REG_DX, X86_REG_EDX, X86_REG_RDX],
-                self.fill_gp_collection_by_control_state,
-            ),
-            (
-                self.iCX,
-                [X86_REG_CH, X86_REG_CL, X86_REG_CX, X86_REG_ECX, X86_REG_RCX],
-                self.fill_gp_collection_by_control_state,
-            ),
-            (
-                self.iBX,
-                [X86_REG_BH, X86_REG_BL, X86_REG_BX, X86_REG_EBX, X86_REG_RBX],
-                self.fill_gp_collection_by_control_state,
-            ),
-            (self.iSI, [X86_REG_SIL, X86_REG_SI, X86_REG_ESI, X86_REG_RSI], self.fill_gp_collection_by_control_state),
-            (self.iDI, [X86_REG_DIL, X86_REG_EDI, X86_REG_RDI], self.fill_gp_collection_by_control_state),
-            (self.iSP, [X86_REG_SPL, X86_REG_SP, X86_REG_ESP, X86_REG_RSP], self.fill_sp_collection_by_control_state),
-            (self.iBP, [X86_REG_BPL, X86_REG_BP, X86_REG_EBP, X86_REG_RBP], self.fill_sp_collection_by_control_state),
-            (self.iR8, [X86_REG_R8B, X86_REG_R8W, X86_REG_R8D, X86_REG_R8], self.fill_gp_collection_by_control_state),
-            (self.iR9, [X86_REG_R9B, X86_REG_R9W, X86_REG_R9D, X86_REG_R9], self.fill_gp_collection_by_control_state),
-            (
-                self.iR10,
-                [X86_REG_R10B, X86_REG_R10W, X86_REG_R10D, X86_REG_R10],
-                self.fill_gp_collection_by_control_state,
-            ),
-            (
-                self.iR11,
-                [X86_REG_R11B, X86_REG_R11W, X86_REG_R11D, X86_REG_R11],
-                self.fill_gp_collection_by_control_state,
-            ),
-            (
-                self.iR12,
-                [X86_REG_R12B, X86_REG_R12W, X86_REG_R12D, X86_REG_R12],
-                self.fill_gp_collection_by_control_state,
-            ),
-            (
-                self.iR13,
-                [X86_REG_R13B, X86_REG_R13W, X86_REG_R13D, X86_REG_R13],
-                self.fill_gp_collection_by_control_state,
-            ),
-            (
-                self.iR14,
-                [X86_REG_R14B, X86_REG_R14W, X86_REG_R14D, X86_REG_R14],
-                self.fill_gp_collection_by_control_state,
-            ),
-            (
-                self.iR15,
-                [X86_REG_R15B, X86_REG_R15W, X86_REG_R15D, X86_REG_R15],
-                self.fill_gp_collection_by_control_state,
-            ),
-        ]
+    def _restore_defaults(self):
+        defaults = SettingsDialog()
+        defaults.set_default_check_box_values()
+        # Masters come first in attribute order, so their toggle handlers run before the registers are set.
+        for name, control in self._named_controls():
+            self._set_widget_checked(control, getattr(defaults, name).checked)
+        for buttons, mode in (
+            (self._address_buttons, defaults.address_parameterization_mode),
+            (self._offset_buttons, defaults.offset_parameterization_mode),
+        ):
+            for index, button in enumerate(buttons):
+                button.setChecked(index == mode)
 
-    def _checked_button_index(self, buttons):
-        for index, button in enumerate(buttons):
-            if button.isChecked():
-                return index
-        return 0
+    @staticmethod
+    def _checked_button_index(buttons):
+        return next((index for index, button in enumerate(buttons) if button.isChecked()), 0)

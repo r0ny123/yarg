@@ -1,4 +1,5 @@
 import importlib
+from contextlib import suppress
 
 import ida_idaapi
 import ida_kernwin as kw
@@ -24,8 +25,7 @@ class YaraBuilder(ida_idaapi.plugin_t):
         self._cleanup_handle = None
 
     def init(self):
-        ida_sdk_version = getattr(ida_idaapi, "IDA_SDK_VERSION", 0)
-        if ida_sdk_version and ida_sdk_version < MIN_IDA_SDK_VERSION:
+        if 0 < getattr(ida_idaapi, "IDA_SDK_VERSION", 0) < MIN_IDA_SDK_VERSION:
             kw.warning("[YarG] IDA Pro 9.3 or newer is required")
             return ida_idaapi.PLUGIN_SKIP
 
@@ -34,45 +34,38 @@ class YaraBuilder(ida_idaapi.plugin_t):
         try:
             importlib.import_module("capstone")
             importlib.import_module("yara_x")
-            importlib.import_module("yarg.ida_domain_bridge")
             from yarg.actions import ActionsManager, Hooks
         except Exception as exc:
             kw.warning(f"[YarG] Plugin dependencies are not available: {exc}")
             return ida_idaapi.PLUGIN_SKIP
 
-        self._actions_manager = ActionsManager()
-        if not self._actions_manager.register_defaults():
+        actions_manager = ActionsManager()
+        if not actions_manager.register_defaults():
             kw.warning("[YarG] Failed to register one or more actions")
-            self._actions_manager.unregister_all()
-            self._actions_manager = None
             return ida_idaapi.PLUGIN_SKIP
 
-        self._hooks = Hooks(self._actions_manager)
-        if not self._hooks.hook():
+        hooks = Hooks(actions_manager)
+        if not hooks.hook():
             kw.warning("[YarG] Failed to install UI hooks")
-            self._actions_manager.unregister_all()
-            self._actions_manager = None
-            self._hooks = None
+            actions_manager.unregister_all()
             return ida_idaapi.PLUGIN_SKIP
 
-        self._install_cleanup_handle()
+        self._actions_manager = actions_manager
+        self._hooks = hooks
+        # A bound method is a new object on every access, so keep the one published for identity checks.
+        self._cleanup_handle = self._cleanup
+        setattr(kw, YARG_CLEANUP_ATTR, self._cleanup_handle)
         return ida_idaapi.PLUGIN_KEEP
 
     def term(self):
         self._cleanup()
 
-    def _install_cleanup_handle(self):
-        self._cleanup_handle = self._cleanup
-        setattr(kw, YARG_CLEANUP_ATTR, self._cleanup_handle)
-
     def _cleanup_previous_instance(self):
         previous_cleanup = getattr(kw, YARG_CLEANUP_ATTR, None)
         if previous_cleanup is None:
             return
-        try:
+        with suppress(Exception):
             previous_cleanup()
-        except Exception:
-            pass
         if getattr(kw, YARG_CLEANUP_ATTR, None) is previous_cleanup:
             delattr(kw, YARG_CLEANUP_ATTR)
 
@@ -83,13 +76,11 @@ class YaraBuilder(ida_idaapi.plugin_t):
         if self._actions_manager is not None:
             self._actions_manager.unregister_all()
             self._actions_manager = None
-        try:
+        with suppress(Exception):
             from yarg.rule_viewer import close_all_viewers
 
             close_all_viewers()
-        except Exception:
-            pass
-        if getattr(kw, YARG_CLEANUP_ATTR, None) is self._cleanup_handle:
+        if self._cleanup_handle is not None and getattr(kw, YARG_CLEANUP_ATTR, None) is self._cleanup_handle:
             delattr(kw, YARG_CLEANUP_ATTR)
         self._cleanup_handle = None
 

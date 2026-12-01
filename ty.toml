@@ -3,6 +3,6 @@ python-version = "3.13"
 python = ".venv"
 
 [src]
-# Tests rely on heavy runtime monkey-patching of ModuleType objects;
+# Tests and the benchmark rely on heavy runtime monkey-patching of ModuleType objects;
 # those patterns are intentionally not statically typed.
-exclude = ["tests"]
+exclude = ["tests", "benchmarks"]

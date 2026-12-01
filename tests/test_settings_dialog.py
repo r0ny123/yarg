@@ -23,6 +23,9 @@ class _Widget:
     def setEnabled(self, enabled):
         self._enabled = bool(enabled)
 
+    def setToolTip(self, text):
+        self.tooltip = text
+
 
 class _AbstractButton(_Widget):
     def __init__(self, label=""):
@@ -83,6 +86,7 @@ class _QDialogButtonBox(_Widget):
     class StandardButton:
         Ok = 1
         Cancel = 2
+        RestoreDefaults = 4
 
     Ok = 1
     Cancel = 2
@@ -92,6 +96,11 @@ class _QDialogButtonBox(_Widget):
         self.buttons = buttons
         self.accepted = _Signal()
         self.rejected = _Signal()
+        self.restore_defaults = types.SimpleNamespace(clicked=_Signal())
+        _QDialogButtonBox.last = self
+
+    def button(self, which):
+        return self.restore_defaults
 
 
 class _Layout:
@@ -222,3 +231,32 @@ def test_accepted_sp_master_toggle_is_synced_into_settings(monkeypatch):
     assert dialog.is_sp_enabled is True
     assert len(dialog.sp_regs) > 0
     assert all(control.checked for control in dialog.sp_chk_regs)
+
+
+def test_restore_defaults_resets_every_option(monkeypatch):
+    settings_module = _load_settings_module(monkeypatch)
+    dialog = settings_module.SettingsDialog()
+    dialog.set_default_check_box_values()
+    dialog.cImmediateParam.checked = True
+    dialog.cGpRegistersParam.checked = False
+    dialog.check_all_gp(False)
+    dialog.address_parameterization_mode = 0
+
+    _QDialog.on_exec = lambda: _QDialogButtonBox.last.restore_defaults.clicked.emit()
+    _QDialog.next_result = _QDialog.Accepted
+
+    assert dialog.Execute() == 1
+    defaults = settings_module.SettingsDialog()
+    defaults.set_default_check_box_values()
+    assert dialog.cImmediateParam.checked is False
+    assert dialog.cGpRegistersParam.checked is True
+    assert sorted(dialog.gp_regs) == sorted(defaults.gp_regs)
+    assert dialog.address_parameterization_mode == defaults.address_parameterization_mode
+
+
+def test_every_option_has_a_tooltip(monkeypatch):
+    settings_module = _load_settings_module(monkeypatch)
+    dialog = settings_module.SettingsDialog()
+    option_names = [name for name, _ in dialog._named_controls() if name.startswith("c")]
+
+    assert set(option_names) == set(settings_module._TIPS)

@@ -1,58 +1,49 @@
-import ida_bytes
+from contextlib import suppress
+
 import ida_kernwin as kw
 
-from capstone import *
+from ..builder import split_code
+from ..ida_domain_bridge import get_function_at, iter_basic_blocks
+from ..utils import VAR_NAME
+from ..yara_output import STRONG_BLOCK_FIXED_BYTES, build_function_rule, fixed_byte_count, pattern_atom_ok
+from .common import (
+    NotInAllSamples,
+    chosen_samples,
+    ActionAborted,
+    PatternActionHandler,
+    generate_pattern,
+    open_database,
+    prepare,
+    read_code,
+    rule_context,
+)
 
-from ..builder import create_pattern_from_code
-from ..ida_domain_bridge import current_database, get_function_at, iter_basic_blocks
-from ..rule_viewer import show_yara_rule
-from ..utils import VAR_NAME, SettingsDialog, __ver_major__, __ver_minor__, get_bitness
-from ..yara_output import YaraOutputError, build_function_rule, pattern_atom_ok
 
-
-class CreatePatternFromFunctionHandler(kw.action_handler_t):
-    def __init__(self):
-        super().__init__()
-
-    def activate(self, ctx):
+class CreatePatternFromFunctionHandler(PatternActionHandler):
+    def generate(self):
         ea = kw.get_screen_ea()
+        with open_database() as db:
+            func = get_function_at(db, ea)
+            if not func:
+                raise ActionAborted("Selected address does not belong to a function")
 
-        try:
-            with current_database() as db:
-                func = get_function_at(db, ea)
-                if not func:
-                    kw.warning("[YarG] Selected address does not belong to a function")
-                    return 0
+            bitness, md, settings = prepare()
+            samples = chosen_samples(settings)
+            block_patterns = []
+            blocks = 0
+            for block in iter_basic_blocks(db, func):
+                code = read_code(block.start_ea, block.end_ea, "Basic block")
+                for start, piece in split_code(md, code, block.start_ea):
+                    blocks += 1
+                    with suppress(NotInAllSamples):
+                        pattern, annotations = generate_pattern(md, piece, start, settings, db, samples=samples)
+                        block_patterns.append((start, pattern, annotations))
+            context = rule_context(db, "Function", func.start_ea, func.end_ea, bitness, samples)
 
-                bitness = get_bitness()
-                if bitness == 16:
-                    kw.warning("[YarG] 16-bit mode is unsupported")
-                    return 0
-
-                md = Cs(CS_ARCH_X86, CS_MODE_32 if bitness == 32 else CS_MODE_64)
-                md.detail = True
-                settings = SettingsDialog(version=f"{__ver_major__}.{__ver_minor__}")
-                settings.Compile()
-                settings.set_default_check_box_values()
-                if not settings.Execute():
-                    return 0
-
-                block_patterns = []
-                for block in iter_basic_blocks(db, func):
-                    code = ida_bytes.get_bytes(block.start_ea, block.end_ea - block.start_ea)
-                    if not code:
-                        kw.warning(f"[YarG] Basic block read failed (S:{hex(block.start_ea)} ; E:{hex(block.end_ea)})")
-                        return 0
-
-                    result = create_pattern_from_code(md, code, block.start_ea, settings, db=db)
-                    pattern = result.pattern
-                    if settings.cStripWildCards.checked:
-                        while pattern.endswith("??"):
-                            pattern = pattern[:-2]
-                    block_patterns.append((block.start_ea, pattern, result.annotations))
-        except Exception as exc:
-            kw.warning(f"[YarG] Could not access the IDA database: {exc}")
-            return 0
+        if samples:
+            print(f"[YarG] {len(block_patterns)} of {blocks} basic blocks occur in every chosen sample")
+            if not block_patterns:
+                raise NotInAllSamples()
 
         weak_blocks = [block_ea for block_ea, pattern, _ in block_patterns if not pattern_atom_ok(pattern)]
         if weak_blocks:
@@ -61,18 +52,19 @@ class CreatePatternFromFunctionHandler(kw.action_handler_t):
                 f"(weak YARA prefilter): {', '.join(hex(b) for b in weak_blocks)}"
             )
 
-        try:
-            yar_rule = build_function_rule(
-                ea, block_patterns, bitness, VAR_NAME, weighted_voting=settings.cWeightedBlockVoting.checked
+        if not any(fixed_byte_count(pattern) >= STRONG_BLOCK_FIXED_BYTES for _, pattern, _ in block_patterns):
+            kw.warning(
+                f"[YarG] No basic block of this function has {STRONG_BLOCK_FIXED_BYTES} or more fixed bytes. "
+                "The rule is likely to match unrelated files."
             )
-        except YaraOutputError as exc:
-            kw.warning(f"[YarG] {exc}")
-            return 0
 
-        show_yara_rule(f"YarG function {ea:0{bitness // 4}X}", yar_rule)
-        return 1
-
-    def update(self, ctx):
-        if ctx.widget_type in (kw.BWN_DISASM, kw.BWN_DISASM_ARROWS):
-            return kw.AST_ENABLE_FOR_WIDGET
-        return kw.AST_DISABLE_FOR_WIDGET
+        rule = build_function_rule(
+            ea,
+            block_patterns,
+            bitness,
+            VAR_NAME,
+            weighted_voting=settings.cWeightedBlockVoting.checked,
+            require_strong=bool(samples),
+            **context,
+        )
+        return f"YarG function {ea:0{bitness // 4}X}", rule

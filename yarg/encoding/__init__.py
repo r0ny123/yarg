@@ -1,3 +1,3 @@
-from .disp import *
-from .modrm import *
-from .sib import *
+from .disp import Displacement as Displacement
+from .modrm import ModRm as ModRm
+from .sib import Sib as Sib

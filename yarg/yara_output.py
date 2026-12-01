@@ -1,12 +1,16 @@
 import io
 import re
 from dataclasses import dataclass
-from typing import Iterable, Sequence
+from typing import Iterable, Mapping, Sequence
 
 import yara_x
 
 
 YARA_IDENTIFIER_RE = re.compile(r"[^A-Za-z0-9_]")
+
+# Fixed bytes a basic block needs to vote in a weighted function rule. A majority of such blocks
+# gave no false positives on ~1,900 unrelated binaries; weaker blocks or a lower bar did.
+STRONG_BLOCK_FIXED_BYTES = 8
 
 
 class YaraOutputError(Exception):
@@ -18,6 +22,8 @@ class YaraInstructionComment:
     ea: int
     raw_bytes: str
     disassembly: str
+    # This instruction's share of the hex pattern, including a leading jump token.
+    template: str = ""
 
 
 @dataclass(frozen=True)
@@ -46,6 +52,11 @@ def sanitize_string_identifier(value: str, fallback: str) -> str:
 
 def _compact_hex(value: str) -> str:
     return re.sub(r"\s+", "", value).lower()
+
+
+def _spaced_hex(value: str) -> str:
+    compact = _compact_hex(value).upper()
+    return " ".join(compact[i : i + 2] for i in range(0, len(compact), 2))
 
 
 def _safe_comment_text(value: str) -> str:
@@ -92,20 +103,61 @@ def pattern_atom_ok(pattern: str, min_atom: int = 2) -> bool:
     return longest_fixed_run(pattern) >= min_atom
 
 
-def render_instruction_comments(annotations: Sequence[YaraInstructionComment]) -> str:
+def fixed_byte_count(pattern: str) -> int:
+    """Number of fully-fixed bytes in a YARA hex pattern, outside alternation groups and jumps."""
+    flat = re.sub(r"\([^)]*\)|\[[^\]]*\]", "", pattern)
+    return sum("?" not in flat[i : i + 2] for i in range(0, len(flat) - 1, 2))
+
+
+def render_instruction_comments(annotations: Sequence[YaraInstructionComment], mark_skipped: bool = False) -> str:
+    """The original code as an ``address | bytes | disassembly`` table in a block comment.
+
+    With ``mark_skipped``, instructions that have no part in the pattern are flagged.
+    """
     if not annotations:
         return ""
 
-    raw_bytes_by_line = [_compact_hex(str(annotation.raw_bytes)) for annotation in annotations]
-    raw_width = max(len(raw_bytes) for raw_bytes in raw_bytes_by_line)
+    addresses = [f"{annotation.ea:X}" for annotation in annotations]
+    raw_bytes = [_spaced_hex(str(annotation.raw_bytes)) for annotation in annotations]
+    disassembly = [_safe_comment_text(str(annotation.disassembly)) for annotation in annotations]
+    widths = [max(map(len, column)) for column in (addresses, raw_bytes, disassembly)]
 
     lines = ["    /*"]
-    for annotation, raw_bytes in zip(annotations, raw_bytes_by_line):
-        disassembly = _safe_comment_text(str(annotation.disassembly))
-        lines.append(f"     * {raw_bytes:<{raw_width}} | {disassembly}")
+    for annotation, address, raw, text in zip(annotations, addresses, raw_bytes, disassembly):
+        row = f"     * {address:<{widths[0]}} | {raw:<{widths[1]}} | {text}"
+        if mark_skipped and not annotation.template:
+            row = f"{row:<{len(row) - len(text) + widths[2]}}  (skipped)"
+        lines.append(row)
 
     lines.append("     */")
     return "\n".join(lines)
+
+
+_HEX_TOKEN_RE = re.compile(r"\[\d+-\d+\]|[()|]|[0-9A-Fa-f?]{2}")
+
+
+def _instruction_rows(pattern: YaraBytePattern) -> str | None:
+    """The pattern body, one kept instruction per line with the jump to the next at the end of the line.
+
+    ``None`` unless the per-instruction templates add up to the pattern.
+    """
+    annotations = pattern.annotations
+    if not annotations or "".join(annotation.template for annotation in annotations) != pattern.pattern.strip():
+        return None
+
+    rows: list[list[str]] = []
+    for annotation in annotations:
+        if not annotation.template:
+            continue
+        jump, body = "", annotation.template
+        if body.startswith("["):
+            end = body.index("]") + 1
+            jump, body = body[:end], body[end:]
+        if jump and rows:
+            rows[-1][1] = jump
+        rows.append([" ".join(_HEX_TOKEN_RE.findall(body)), ""])
+
+    return "\n".join(f"      {hex_part} {jump}".rstrip() for hex_part, jump in rows)
 
 
 def render_byte_string(pattern: YaraBytePattern) -> str:
@@ -115,15 +167,25 @@ def render_byte_string(pattern: YaraBytePattern) -> str:
     if not byte_pattern:
         raise YaraOutputError(f"YARA string {name} has an empty byte pattern")
 
-    rendered = f"    {name} = {{ {byte_pattern} }}"
-    comments = render_instruction_comments(pattern.annotations)
-    if comments:
-        return f"{comments}\n{rendered}"
-
-    return rendered
+    rows = _instruction_rows(pattern)
+    comments = render_instruction_comments(pattern.annotations, mark_skipped=rows is not None)
+    rendered = f"    {name} = {{\n{rows}\n    }}" if rows is not None else f"    {name} = {{ {byte_pattern} }}"
+    return f"{comments}\n{rendered}" if comments else rendered
 
 
-def render_rule_source(rule_name: str, patterns: Sequence[YaraBytePattern], condition: str) -> str:
+def _render_meta(meta: Mapping[str, str] | None) -> str:
+    if not meta:
+        return ""
+    lines = []
+    for key, value in meta.items():
+        escaped = str(value).replace("\\", "\\\\").replace('"', '\\"')
+        lines.append(f'    {sanitize_identifier(key, "note")} = "{escaped}"')
+    return "  meta:\n" + "\n".join(lines) + "\n\n"
+
+
+def render_rule_source(
+    rule_name: str, patterns: Sequence[YaraBytePattern], condition: str, meta: Mapping[str, str] | None = None
+) -> str:
     safe_rule_name = sanitize_identifier(rule_name, "generated_rule")
     condition = condition.strip()
 
@@ -135,7 +197,7 @@ def render_rule_source(rule_name: str, patterns: Sequence[YaraBytePattern], cond
 
     strings = "\n".join(render_byte_string(pattern) for pattern in patterns)
 
-    return f"rule {safe_rule_name} {{\n  strings:\n{strings}\n\n  condition:\n    {condition}\n}}\n"
+    return f"rule {safe_rule_name} {{\n{_render_meta(meta)}  strings:\n{strings}\n\n  condition:\n    {condition}\n}}\n"
 
 
 def format_yara_source(source: str) -> str:
@@ -157,11 +219,49 @@ def validate_yara_source(source: str) -> None:
         raise YaraOutputError(f"Generated YARA rule failed validation: {exc}") from exc
 
 
-def build_yara_rule(rule_name: str, patterns: Sequence[YaraBytePattern], condition: str) -> str:
-    source = render_rule_source(rule_name, patterns, condition)
+def pattern_matches(pattern: str, data: bytes) -> bool:
+    """Whether a bare hex pattern compiles and matches ``data``."""
+    try:
+        rules = yara_x.compile(f"rule probe {{ strings: $a = {{ {pattern} }} condition: $a }}")
+    except yara_x.CompileError:
+        return False
+    return bool(rules.scan(data).matching_rules)
+
+
+_TRAILING_JUMP_LINE_RE = re.compile(r"^(?P<body>\s+\S.*?) (?P<jump>\[\d+-\d+\])$")
+
+
+def _align_trailing_jumps(source: str) -> str:
+    """Line up the jump that ends a pattern line in one column per hex string."""
+    lines = source.split("\n")
+    start = 0
+    while start < len(lines):
+        if not lines[start].rstrip().endswith("= {"):
+            start += 1
+            continue
+        end = next((i for i in range(start + 1, len(lines)) if lines[i].strip() == "}"), len(lines))
+        matches = {i: m for i in range(start + 1, end) if (m := _TRAILING_JUMP_LINE_RE.match(lines[i]))}
+        width = max((len(m["body"]) for m in matches.values()), default=0)
+        for i, m in matches.items():
+            lines[i] = f"{m['body']:<{width}}  {m['jump']}"
+        start = end + 1
+    return "\n".join(lines)
+
+
+def build_yara_rule(
+    rule_name: str,
+    patterns: Sequence[YaraBytePattern],
+    condition: str,
+    meta: Mapping[str, str] | None = None,
+    guard: str = "",
+) -> str:
+    """Render, validate and format a rule; ``guard`` is a file-type check put in front of the condition."""
+    if guard:
+        condition = f"{guard} and {condition}"
+    source = render_rule_source(rule_name, patterns, condition, meta)
     validate_yara_source(source)
 
-    formatted = format_yara_source(source)
+    formatted = _align_trailing_jumps(format_yara_source(source))
     try:
         validate_yara_source(formatted)
         return formatted
@@ -185,6 +285,8 @@ def build_code_rule(
     var_prefix: str,
     rule_kind: str,
     rule_end_ea: int | None = None,
+    meta: Mapping[str, str] | None = None,
+    guard: str = "",
 ) -> str:
     formatted_start = format_rule_address(rule_ea, bitness)
     string_name = f"{var_prefix}{formatted_start}"
@@ -198,6 +300,8 @@ def build_code_rule(
         rule_name,
         [YaraBytePattern(string_name, pattern, annotations)],
         sanitize_string_identifier(string_name, "code_at"),
+        meta,
+        guard,
     )
 
 
@@ -207,25 +311,36 @@ def build_function_rule(
     bitness: int,
     var_prefix: str,
     weighted_voting: bool = False,
-    min_atom: int = 2,
+    meta: Mapping[str, str] | None = None,
+    guard: str = "",
+    require_strong: bool = False,
 ) -> str:
+    """One string per basic block and an "N of them" condition.
+
+    ``require_strong`` refuses a function without a strong block instead of falling back to
+    every block: patterns loosened to fit several samples are too generic to carry a rule.
+    """
     all_patterns = [
         YaraBytePattern(f"{var_prefix}{format_rule_address(block_ea, bitness)}", pattern, annotations)
         for block_ea, pattern, annotations in block_patterns
     ]
 
+    half_plus_one = (len(all_patterns) // 2) + 1
+    patterns = all_patterns
+    required = min(half_plus_one + half_plus_one // 2, len(patterns))
+
     if weighted_voting:
-        strong = [p for p in all_patterns if pattern_atom_ok(p.pattern, min_atom)]
+        strong = [p for p in all_patterns if fixed_byte_count(p.pattern) >= STRONG_BLOCK_FIXED_BYTES]
         if strong:
             patterns = strong
-        else:
-            patterns = all_patterns
-    else:
-        patterns = all_patterns
+            required = len(strong) // 2 + 1
+        elif require_strong:
+            raise YaraOutputError(
+                f"No basic block shared by the samples keeps {STRONG_BLOCK_FIXED_BYTES} or more fixed bytes; "
+                "a rule from what is left would match unrelated files"
+            )
 
-    half_plus_one = (len(patterns) // 2) + 1
-    required = min(half_plus_one + half_plus_one // 2, len(patterns))
     condition = f"{required} of (${sanitize_identifier(var_prefix, 'code_at')}*)"
     rule_name = f"generate_rule_fn_{format_rule_address(rule_ea, bitness)}"
 
-    return build_yara_rule(rule_name, patterns, condition)
+    return build_yara_rule(rule_name, patterns, condition, meta, guard)

@@ -3,7 +3,7 @@
   "IDAMetadataDescriptorVersion": 1,
   "plugin": {
     "name": "yarg",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "entryPoint": "yarg.py",
     "description": "Yet another rule generator for Yara",
     "license": "MIT",
@@ -28,12 +28,10 @@
       }
     ],
     "pythonDependencies": [
-      "ida-domain==0.5.0",
+      "ida-domain==0.6.0",
       "capstone==5.0.9",
-      "yara-x==1.17.0"
+      "yara-x==1.25.0"
     ],
-    "idaVersions": [
-      "9.3"
-    ]
+    "idaVersions": ">=9.3"
   }
 }
