@@ -80,6 +80,8 @@ def get_reg(reg_id, size, instr) -> int | None:
 
 
 def get_reg_size(reg) -> int | None:
+    if reg in _REX_BYTE_REGS.values():
+        return 8
     return next((size for size, regs in REGISTER_LOOKUP_TABLE.items() if reg in regs), None)
 
 

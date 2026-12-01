@@ -13,6 +13,7 @@ from .common import (
     prepare,
     read_code,
     rule_context,
+    verify_samples,
 )
 
 
@@ -30,4 +31,5 @@ class CreatePatternFromSelectedInstructionHandler(PatternActionHandler):
             context = rule_context(db, "Instruction in", ea, ea + len(code), bitness, samples)
 
         rule = build_code_rule(ea, pattern, annotations, bitness, VAR_NAME, "instr", **context)
+        verify_samples(rule, samples)
         return f"YarG instruction {ea:0{bitness // 4}X}", rule

@@ -16,6 +16,8 @@ from .common import (
     prepare,
     read_code,
     rule_context,
+    UndecodableCode,
+    verify_samples,
 )
 
 
@@ -36,7 +38,11 @@ class CreatePatternFromFunctionHandler(PatternActionHandler):
                 for start, piece in split_code(md, code, block.start_ea):
                     blocks += 1
                     with suppress(NotInAllSamples):
-                        pattern, annotations = generate_pattern(md, piece, start, settings, db, samples=samples)
+                        try:
+                            pattern, annotations = generate_pattern(md, piece, start, settings, db, samples=samples)
+                        except UndecodableCode as exc:
+                            print(f"[YarG] Block {start:#x} left out. {exc.args[0]}")
+                            continue
                         block_patterns.append((start, pattern, annotations))
             context = rule_context(db, "Function", func.start_ea, func.end_ea, bitness, samples)
 
@@ -44,6 +50,8 @@ class CreatePatternFromFunctionHandler(PatternActionHandler):
             print(f"[YarG] {len(block_patterns)} of {blocks} basic blocks occur in every chosen sample")
             if not block_patterns:
                 raise NotInAllSamples()
+        if not block_patterns:
+            raise ActionAborted("No basic block of this function could be turned into a pattern")
 
         weak_blocks = [block_ea for block_ea, pattern, _ in block_patterns if not pattern_atom_ok(pattern)]
         if weak_blocks:
@@ -67,4 +75,5 @@ class CreatePatternFromFunctionHandler(PatternActionHandler):
             require_strong=bool(samples),
             **context,
         )
+        verify_samples(rule, samples)
         return f"YarG function {ea:0{bitness // 4}X}", rule

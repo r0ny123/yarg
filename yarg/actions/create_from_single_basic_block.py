@@ -13,6 +13,7 @@ from .common import (
     prepare,
     read_code,
     rule_context,
+    verify_samples,
 )
 
 
@@ -37,4 +38,5 @@ class CreatePatternFromSelectedBasicBlockHandler(PatternActionHandler):
             context = rule_context(db, "Basic block in", bb.start_ea, bb.end_ea, bitness, samples)
 
         rule = build_code_rule(bb.start_ea, pattern, annotations, bitness, VAR_NAME, "bb", **context)
+        verify_samples(rule, samples)
         return f"YarG basic block {bb.start_ea:0{bitness // 4}X}", rule

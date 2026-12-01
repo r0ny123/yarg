@@ -260,3 +260,19 @@ def test_every_option_has_a_tooltip(monkeypatch):
     option_names = [name for name, _ in dialog._named_controls() if name.startswith("c")]
 
     assert set(option_names) == set(settings_module._TIPS)
+
+
+def test_reopening_keeps_individual_register_choices(monkeypatch):
+    settings_module = _load_settings_module(monkeypatch)
+    dialog = settings_module.SettingsDialog()
+    dialog.set_default_check_box_values()
+
+    _QDialog.on_exec = lambda: dialog._checkbox_widgets[id(dialog.iAX)].setChecked(False)
+    _QDialog.next_result = _QDialog.Accepted
+    assert dialog.Execute() == 1
+    assert dialog.iAX.checked is False
+
+    _QDialog.on_exec = None
+    assert dialog.Execute() == 1
+    assert dialog.iAX.checked is False
+    assert dialog.iCX.checked is True

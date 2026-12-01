@@ -1,6 +1,6 @@
 from dataclasses import replace
 
-from capstone.x86_const import X86_OP_REG
+from capstone.x86_const import X86_OP_REG, X86_REG_FS, X86_REG_GS
 
 from .encoding import Displacement, ModRm, Sib
 from .ida_domain_bridge import has_xrefs_to
@@ -91,11 +91,19 @@ class OperandParameterizer:
             bits |= rotate_index << 1 | rotate_base
         return bits
 
+    def _absolute_disp(self, operand, settings: SettingsDialog) -> str:
+        assert self.disp is not None
+        # An FS/GS-relative displacement is a fixed TEB or TLS offset, not an address that moves.
+        if operand is not None and operand.mem.segment in (X86_REG_FS, X86_REG_GS):
+            return self.disp.data.hex().upper()
+        return self.disp.masked(settings.address_parameterization_mode)
+
     def parameterize_disp(self, settings: SettingsDialog) -> str:
         assert self.disp is not None
         modrm = self.modrm
         rm_op = self.locator.locate(OPERAND_MODRM_RM)
         sib_op = self.locator.locate(OPERAND_SIB)
+        disp_op = self.locator.locate(OPERAND_DISP)
 
         if rm_op and modrm and modrm.is_mem_with_rm_base_reg_and_disp():
             if _base_disp_wildcarded(rm_op.mem.base, settings):
@@ -105,17 +113,17 @@ class OperandParameterizer:
             if _base_disp_wildcarded(sib_op.mem.base, settings):
                 return self.disp.masked()
 
-        if self.locator.locate(OPERAND_DISP) and not modrm and not self.sib:
-            return self.disp.masked(settings.address_parameterization_mode)
+        if disp_op and not modrm and not self.sib:
+            return self._absolute_disp(disp_op, settings)
 
         if modrm and modrm.is_mem_rip_rel():
             # mod=00 rm=101 is an absolute disp32 in 32-bit code and RIP-relative in 64-bit code.
             if get_bitness() == 32:
-                return self.disp.masked(settings.address_parameterization_mode)
+                return self._absolute_disp(disp_op, settings)
             return self.disp.masked(settings.offset_parameterization_mode)
 
         if sib_op and self.sib and self.sib.is_mem_without_base_reg():
-            return self.disp.masked(settings.address_parameterization_mode)
+            return self._absolute_disp(sib_op, settings)
 
         return self.disp.data.hex().upper()
 
@@ -170,6 +178,9 @@ class OperandParameterizer:
         rm_op = self.locator.locate(OPERAND_MODRM_RM)
         reg_op = self.locator.locate(OPERAND_MODRM_REG)
         regs = [op.reg for op in (rm_op, reg_op) if op and op.type == X86_OP_REG]
+        if self.modrm is None:
+            # The register is in the opcode (mov reg, imm) or implied by it (add eax, imm).
+            regs = [op.reg for op in self._instr.operands if op.type == X86_OP_REG]
         if any(
             (is_stack_reg(reg) and settings.cSImmParam.checked) or (is_gp_reg(reg) and settings.cGpImmParam.checked)
             for reg in regs

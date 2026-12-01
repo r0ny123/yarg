@@ -45,7 +45,7 @@ for _name in [name for name in sys.modules if name == "yarg" or name.startswith(
     del sys.modules[_name]
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from yarg.actions.common import NotInAllSamples, generate_pattern
+from yarg.actions.common import ActionAborted, generate_pattern
 from yarg.builder import split_code
 from yarg.ida_domain_bridge import iter_basic_blocks
 from yarg.utils import VAR_NAME, SettingsDialog, get_bitness
@@ -56,15 +56,18 @@ FUNCTIONS = (
     "rc4_init rc4_crypt crc32_init crc32_calc hash_djb2 hash_fnv1a hash_ror13 xor_decode tea_encrypt "
     "base64_encode lcg_next mem_find config_parse dispatch hex_encode ip_checksum"
 ).split()
-# name -> extra compiler flags; every build but the last three keeps the base build's code generation.
+# Frame pointers are kept explicitly: compilers differ in whether -O2 omits them, and "nofp"
+# must differ from the base build.
+_BASE = ["-O2", "-fno-omit-frame-pointer"]
+# name -> compiler flags; every build but the last two keeps the base build's code generation.
 VARIANTS = {
-    "base": ["-O2"],
-    "layout": ["-O2", "-DLAYOUT"],
-    "keys": ["-O2", "-DKEYS"],
-    "stack": ["-O2", "-DSTACK"],
-    "all3": ["-O2", "-DLAYOUT", "-DKEYS", "-DSTACK"],
+    "base": _BASE,
+    "layout": [*_BASE, "-DLAYOUT"],
+    "keys": [*_BASE, "-DKEYS"],
+    "stack": [*_BASE, "-DSTACK"],
+    "all3": [*_BASE, "-DLAYOUT", "-DKEYS", "-DSTACK"],
     "nofp": ["-O2", "-fomit-frame-pointer"],
-    "os": ["-Os"],
+    "os": ["-Os", "-fno-omit-frame-pointer"],
 }
 
 
@@ -105,7 +108,7 @@ def function_rule(db, md: Cs, settings: SettingsDialog, func, bitness: int, name
         if not code:
             continue
         for start, piece in split_code(md, code, block.start_ea):
-            with contextlib.suppress(NotInAllSamples):
+            with contextlib.suppress(ActionAborted):
                 pattern, annotations = generate_pattern(md, piece, start, settings, db, samples=SAMPLES)
                 block_patterns.append((start, pattern, annotations))
     if not block_patterns:

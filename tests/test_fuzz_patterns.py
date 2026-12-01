@@ -646,3 +646,45 @@ def test_gap_invariant_fuzz_self_match():
         checked += 1
 
     assert checked > 50, f"too few cases checked: {checked}"
+
+
+def _gp_settings(**flags) -> SettingsDialog:
+    s = _rex_settings(rex_fixed=True)
+    for name, value in flags.items():
+        if name.endswith("_mode"):
+            setattr(s, name, value)
+        else:
+            getattr(s, name).checked = value
+    return s
+
+
+def test_rotate_by_cl_keeps_the_operation():
+    # ror eax, cl: /1 selects ROR and CL happens to be register 1.
+    assert _patternize(bytes.fromhex("D3C8"), _gp_settings(), 64) == "D3(C8|C9|CA|CB|CC|CD|CE|CF)"
+
+
+def test_absolute_address_through_sib_masks_the_address_not_the_sib():
+    # mov eax, [0x12345678]
+    pattern = _patternize(bytes.fromhex("8B042578563412"), _gp_settings(address_parameterization_mode=0), 64)
+    assert pattern.endswith("25????????")
+
+
+def test_teb_offset_stays_literal():
+    # mov rax, gs:[0x30] and mov eax, fs:[0x30]
+    assert _patternize(bytes.fromhex("65488B042530000000"), _gp_settings(), 64).endswith("2530000000")
+    assert _patternize(bytes.fromhex("64A130000000"), _gp_settings(), 32) == "64A130000000"
+
+
+def test_register_constant_option_covers_opcode_embedded_registers():
+    s = _gp_settings(cGpImmParam=True, cGpRegistersParam=False)
+    s.check_all_gp(False)
+    # mov eax, 0x11223344 as B8 and as C7 /0, then add eax, 0x11223344
+    assert _patternize(bytes.fromhex("B844332211"), s, 64) == "B8????????"
+    assert _patternize(bytes.fromhex("C7C044332211"), s, 64) == "C7C0????????"
+    assert _patternize(bytes.fromhex("0544332211"), s, 64) == "05????????"
+
+
+def test_rex_only_byte_registers_are_wildcarded():
+    # mov sil, al: without the fix SIL is not recognised and the byte stays C6.
+    pattern = _patternize(bytes.fromhex("4088C6"), _gp_settings(), 64)
+    assert "C6" not in pattern and re.fullmatch(_pattern_to_regex(pattern), "4088C6")

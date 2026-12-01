@@ -114,15 +114,17 @@ def test_get_function_at():
 
 def test_iter_basic_blocks(monkeypatch):
     class FakeFlowChart:
-        def __init__(self, db, func):
+        def __init__(self, db, func, flags):
             self.db = db
             self.func = func
+            assert flags == "noext"
 
         def __iter__(self):
             yield "block1"
             yield "block2"
 
     monkeypatch.setattr(ida_domain_bridge, "_flowchart_cls", lambda: FakeFlowChart)
+    monkeypatch.setattr(ida_domain_bridge, "_no_external_blocks", lambda: "noext")
     blocks = list(ida_domain_bridge.iter_basic_blocks("fake_db", "fake_func"))
     assert blocks == ["block1", "block2"]
 

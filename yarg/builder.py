@@ -111,10 +111,16 @@ def _enforce_block_atom(parts: list[tuple[str, bytes, str]], min_atom: int = 2) 
     return templates
 
 
-def _anchor_settings(settings: SettingsDialog) -> SettingsDialog:
+def anchor_settings(settings: SettingsDialog) -> SettingsDialog:
     """A copy of ``settings`` that holds every register and emits no encoding variants."""
     anchor = copy(settings)
-    for name in ("cGpRegistersParam", "cSRegistersParam", "cBranchEncodingVariants", "cStackDispSizeVariants"):
+    for name in (
+        "cGpRegistersParam",
+        "cSRegistersParam",
+        "cBranchEncodingVariants",
+        "cStackDispSizeVariants",
+        "cAtomGovernor",
+    ):
         setattr(anchor, name, type(getattr(settings, name))())
     return anchor
 
@@ -126,8 +132,13 @@ def split_code(md: Cs, code: bytes, addr: int, limit: int = MAX_STRING_INSTRUCTI
 
 
 def loosened_settings(settings: SettingsDialog) -> SettingsDialog:
-    """A copy of ``settings`` that wildcards every register, constant, memory offset and address."""
+    """A copy of ``settings`` that wildcards every register, constant, memory offset and address.
+
+    The atom governor is off: it would hold one instruction's registers, which another sample
+    may not share.
+    """
     loose = copy(settings)
+    loose.cAtomGovernor = type(settings.cAtomGovernor)()
     for name in (
         "cGpRegistersParam",
         "cSRegistersParam",
@@ -288,7 +299,7 @@ def create_pattern_from_code(
     the kept instructions on either side. It is ignored unless at least one instruction is kept.
     """
     governed = settings.cAtomGovernor.checked
-    anchor_settings = _anchor_settings(settings) if governed else settings
+    anchored = anchor_settings(settings) if governed else settings
     parts: list[tuple[str, bytes, str]] = []
     branches: list[bool] = []
     annotations = []
@@ -299,9 +310,7 @@ def create_pattern_from_code(
             YaraInstructionComment(instr.address, data.hex(), f"{instr.mnemonic} {instr.op_str}".strip())
         )
         template, fell_back = _finalize_instr_template(_instr_template(instr, settings, db), data)
-        anchor = (
-            _finalize_instr_template(_instr_template(instr, anchor_settings, db), data)[0] if governed else template
-        )
+        anchor = _finalize_instr_template(_instr_template(instr, anchored, db), data)[0] if governed else template
         parts.append((template, data, anchor))
         branches.append(_is_relative_branch(instr))
         fallback_count += fell_back

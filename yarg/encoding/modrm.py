@@ -55,6 +55,7 @@ class ModRm:
     def parameterize(self, rotate_reg, rotate_rm, settings: SettingsDialog) -> str:
         """Render the byte with mod fixed and the reg and/or rm field wildcarded."""
         if rotate_reg and rotate_rm:
+            # Leaving out the escapes below would take 48 or 56 literal alternatives per byte.
             return generate_8bit_pattern_5_0_any(self.mod)
         if rotate_reg:
             return generate_8bit_pattern_5_3_any(self.mod, self.rm, settings)
