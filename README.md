@@ -1,35 +1,39 @@
 # YarG for Yara
-## Yet another rule generator for Yara
 
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/r0ny123/yarg)
+An IDA Pro plugin that turns x86/x86-64 code into YARA hex rules built to survive a rebuild. It masks the
+parts of each instruction that change between variants (registers, addresses, constants, encoding choices)
+and keeps the bytes that identify the code.
 
-IDAPython plugin for generating whole YARA rules/patterns from x86/x86-64 code. Operation called 'parameterization'
-applies to selected code/function. This operation finds alternatives for any possible operands and creates a pattern
-based on that information.
-
-Example rule you can found in examples folder.
-
-Tested on IDA Pro 9.3+.
+Requires IDA Pro 9.3 or later.
 
 ![example gif](examples/example.gif)
 
 ## Installation
 
-Install runtime dependencies into the Python environment used by IDA:
+With [HCLI](https://hcli.docs.hex-rays.com/), which also installs the Python dependencies:
 
 ~~~
-    ~/.idapro/venv/bin/python -m pip install -U -r requirements.txt
+hcli plugin install https://github.com/r0ny123/yarg/releases/download/v1.2.0/yarg-1.2.0.zip
 ~~~
 
-Copy `yarg.py` and the `yarg/` package to your IDA user plugin folder, typically:
+Or by hand: install `requirements.txt` into the Python environment IDA uses, then copy `ida-plugin.json`,
+`yarg.py` and the `yarg/` package into a `yarg` folder under your IDA user plugin directory
+(`~/.idapro/plugins` on Linux and macOS, `%APPDATA%\Hex-Rays\IDA Pro\plugins` on Windows).
 
-~~~
-    ~/.idapro/plugins
-~~~
+## Usage
 
-YarG uses YARA-X to compile-check, format, and compile-check again before showing generated rules. The selected
-instruction, selected range, selected basic block, and selected function actions all produce complete YARA rules.
-Generated strings include assembly comments with aligned raw-byte and disassembly columns.
+Right-click in the disassembly view and open **YarG for Yara**, or use the shortcut:
+
+| Rule from | Shortcut |
+|---|---|
+| Selected range | `Ctrl+Alt+R` |
+| Selected function | `Ctrl+Alt+F` |
+| Selected instruction | `Ctrl+Alt+I` |
+| Selected basic block | `Ctrl+Alt+B` |
+
+A settings dialog opens first; every option has a tooltip. The finished rule is shown in a viewer with
+**Copy rule** and **Save as...**. Every rule is compiled with YARA-X and checked against the bytes it was
+built from before it is shown.
 
 ## Generated rules
 
@@ -39,7 +43,7 @@ rule generate_rule_bb_0000000140017611 {
     description   = "Basic block in sub_140017600"
     sample_sha256 = "0c27d86f4c51211f08a882389b9aebb87bcc540c320ecceb40d339406b802b94"
     source        = "0x140017611-0x14001763f, x86 64-bit"
-    generator     = "YarG 1.1"
+    generator     = "YarG 1.2"
     date          = "2026-12-01"
 
   strings:
@@ -63,121 +67,65 @@ rule generate_rule_bb_0000000140017611 {
 }
 ~~~
 
-The block comment is the original code; the string below it is what the rule matches. With *Choose which
-instructions to keep* ticked, selection and basic-block rules first show the instructions with checkboxes:
-each run you leave out becomes one jump, so the rule anchors on the instructions that make the code
-recognisable and tolerates changes between them. Generic instructions start unticked as a suggestion.
+The block comment is the original code; the string below it is what the rule matches. `meta` records where
+the rule came from, and the condition starts with a magic check for the loaded file's format.
 
-With *Also match other samples* ticked you choose other files of the same family. Each pattern is then
-loosened only where those samples differ (a changed key, a different register) and code they do not share is
-left out, so the rule covers the variants you have without wildcarding everything.
+A function rule has one string per basic block. It keeps the blocks with at least 8 fixed bytes and requires
+a majority of them, and warns when no block is that strong or when the function is library code or a thunk.
+
+Two options widen a rule deliberately:
+
+* **Choose which instructions to keep** (selection and basic-block rules) lists the instructions with
+  checkboxes. Each run you leave out becomes one bounded jump, as in the example above. Generic
+  instructions start unticked.
+* **Also match other samples** takes other files of the same family. Each pattern is loosened only where
+  those samples differ, and code they do not share is left out.
+
+## How masking works
+
+| Part of the instruction | What the rule does |
+|---|---|
+| Prefixes, opcode | Kept. A register encoded in the opcode varies if that register is wildcarded. |
+| REX | A register-extension bit varies only when the field it extends is wildcarded. The operand-size bit stays fixed unless *Keep the operand size fixed (REX.W)* is off. |
+| ModR/M, SIB | *Mod* and *Scale* are kept. Register fields become alternations over the registers ticked in the settings. |
+| Displacement, immediate | Wildcarded per the settings. For addresses the high bytes are kept, since code sits in a small address range. |
+| Relative branches | Target wildcarded; short and near encodings both match. |
+| Stack offsets | 1-byte and 4-byte displacement encodings both match. |
+
+If masking leaves a block without a fixed-byte run for YARA to scan with, one instruction keeps its
+registers fixed. *Allow up to 4 inserted bytes between instructions* is off by default: it tolerates
+padding and junk at the cost of precision.
+
+## Benchmark
+
+`benchmarks/variant_bench.py` compiles `benchmarks/corpus.c` (16 routines of the kind found in loaders and
+stealers) several ways, builds a function rule per routine from the base build, and counts how many still
+match each rebuild and how many unrelated files any rule hits. It needs idalib and a C compiler that can
+target x86-64.
+
+~~~
+python benchmarks/variant_bench.py --clean-dir /usr/bin
+python benchmarks/variant_bench.py --sample a.bin --also b.bin --clean-dir /usr/bin
+~~~
+
+With Apple clang 21 and default settings: shifted layout 16/16, changed constants 15/16, changed stack
+frames 16/16, all three 15/16, frame pointer omitted 6/16, `-Os` 3/16, and no hits on 1,941 system
+binaries. Rebuilds with different compiler flags change the code itself and are the weak spot; training on
+a second sample (`--train`, `--also`) is the remedy.
 
 ## Development
 
 ~~~
-    ~/.idapro/venv/bin/python -m pip install -U -r requirements-dev.txt
-    ~/.idapro/venv/bin/python -m compileall -q yarg yarg.py
-    ~/.idapro/venv/bin/python -m pytest
+python -m pip install -r requirements-dev.txt
+python -m pytest
 ~~~
 
-The tests mock IDA, so they run anywhere. `tests/test_idalib_integration.py` additionally drives a real
-IDA database through idalib and is skipped where the `idapro` package is not installed.
-
-## Benchmark
-
-`benchmarks/variant_bench.py` measures what the rules are for: surviving a rebuild. It compiles
-`benchmarks/corpus.c` (16 routines of the kind found in loaders and stealers) several ways, generates a
-function rule per routine from the base build, and counts how many still match in each rebuild and how
-many unrelated files any rule hits. It needs idalib and a C compiler that can target x86-64.
-
-~~~
-    ~/.idapro/venv/bin/python benchmarks/variant_bench.py --clean-dir /usr/bin --clean-dir /usr/sbin
-    ~/.idapro/venv/bin/python benchmarks/variant_bench.py --sample path/to/binary --clean-dir /usr/bin
-    ~/.idapro/venv/bin/python benchmarks/variant_bench.py --train keys --clean-dir /usr/bin
-    ~/.idapro/venv/bin/python benchmarks/variant_bench.py --sample a.bin --also b.bin --clean-dir /usr/bin
-~~~
-
-With Apple clang 21 targeting x86-64 and default settings: shifted layout 16/16, changed constants 15/16,
-changed stack frames 16/16, all three 15/16, frame pointer omitted 6/16, `-Os` 3/16, and no hits on 1,941
-system binaries. Rebuilds with different compiler flags change the code itself and are the weak spot.
-
-## How it work ?
-
-According to intel manual a instruction have the following structure
-
-| Instruction prefix | Opcode | Mod R/M | SIB | Displacement | Immediate value |
-| -------------------|--------|---------|-----|--------------|-----------------|
-
-Let's consider that parts.
-
-#### Instruction prefix
-
-The REX prefix stays literal unless a register field of the instruction is wildcarded. Each
-register-extension bit (R/X/B) varies only when the ModR/M, SIB or opcode register field it
-extends is wildcarded. With *Keep the operand size fixed (REX.W)* enabled, the operand-size bit (W) is held to
-its observed value, so a 64-bit-operand instruction no longer matches its 32-bit-operand
-cousin; otherwise W varies together with the registers.
-
-#### Mod R/M
-
-| Mod  | Reg  | R/M  |
-|------|------|------|
-| 2bit | 3bit | 3bit |
-
-For every instruction contained **Mod R/M** byte the plugin creates a list of candidates on ModR/M positions 
-uses following rules
- * *Mod* are fixed
- * *Reg* If accorded settings enabled, the plugin creates 8 possible candidates (0b000 to 0b111)
- * *R/M* If accorded settings enabled, the plugin creates 8 possible candidates (0b000 to 0b111)
- 
-So, 4 generation available
- * *Mod* |  ???  | ???
- * *Mod* | *REG* | ???
- * *Mod* | *REG* | *R/M*
- * *Mod* |  ???  | *R/M*
- 
-Besides, you can choose particular registers for parameterization
-
-#### Scale/Index/Base
-
-SIB byte parametersized the same way as **Mod R/M** byte but *Scale* fixed instead *Mod*
-
-| Scale | Index | Base  |
-|-------|-------|-------|
-| 2bit  | 3bit  | 3bit  |
-
-#### Displacement and Immediate value
-
-If Displacement/Immediate value is an address or offset special trick are used. Because actual code placed in 
-small range of addresses, some bytes can be fixed (last 2 or 1 byte).
-
-## Encoding-tolerance options
-
-Beyond operand parameterization, YarG can emit alternative-but-equivalent encodings so a rule
-keeps matching the same code across different compilers, optimization levels, and code
-generators. Each is toggled in the settings dialog's *Pattern options* group:
-
-* **Match both short and near branch encodings** — `Jcc`/`JMP` emit both the short (rel8) and near
-  (rel16/32) forms, e.g. `( 75 ?? | 0F 85 ?? ?? ?? ?? )`, since compilers pick the form by
-  target distance.
-* **Match both 1-byte and 4-byte stack offsets** — `[rsp/rbp ± disp]` accesses whose displacement
-  is wildcarded match both the 1-byte and 4-byte displacement encodings.
-* **Keep the operand size fixed (REX.W)** — keep operand size pinned while register-extension bits vary (see the
-  *Instruction prefix* note above).
-* **Keep a fixed-byte anchor in every block** — ensures every generated block keeps a fixed-byte run YARA can use as a
-  scan atom, so heavily parameterized blocks stay fast to scan and still compile.
-* **Function rules: vote with strong blocks only** — function rules keep the basic blocks with at least 8 fixed
-  bytes and require a majority of them, dropping boilerplate that would otherwise match everywhere.
-* **Allow up to 4 inserted bytes between instructions** *(opt-in, off by default)* — insert a bounded `[0-4]`
-  jump between instructions to tolerate inserted NOPs, padding, or minor code motion. Raises
-  recall at the cost of precision, so enable it deliberately.
-
-Every generated pattern is still guaranteed to match the exact bytes it was built from; this
-invariant is enforced by a differential fuzz test across both bitnesses.
+Run these with the Python environment IDA uses. The tests mock IDA, so they also run without it;
+`tests/test_idalib_integration.py` drives a real database through idalib and is skipped where the `idapro`
+package is missing.
 
 ## References
 
-* [Intel® 64 and IA-32 ArchitecturesSoftware Developer’s ManualVolume 2 (2A, 2B, 2C & 2D):Instruction Set Reference, A-Z](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-instruction-set-reference-manual-325383.pdf "Intel manual")
-* [OS Dev wiki: X86-64_Instruction_Encoding](https://wiki.osdev.org/X86-64_Instruction_Encoding "OSDev wiki")
-* [Opcode table for x86](http://ref.x86asm.net/coder32.html "Opcode table for x86")
-* [Yara docs](https://yara.readthedocs.io/en/stable/writingrules.html#private-strings "Yara docs")
+* [Intel 64 and IA-32 Architectures Software Developer's Manual, Volume 2](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
+* [OSDev wiki: x86-64 instruction encoding](https://wiki.osdev.org/X86-64_Instruction_Encoding)
+* [YARA-X: hex patterns](https://virustotal.github.io/yara-x/docs/writing_rules/hex-patterns/)
