@@ -688,3 +688,20 @@ def test_rex_only_byte_registers_are_wildcarded():
     # mov sil, al: without the fix SIL is not recognised and the byte stays C6.
     pattern = _patternize(bytes.fromhex("4088C6"), _gp_settings(), 64)
     assert "C6" not in pattern and re.fullmatch(_pattern_to_regex(pattern), "4088C6")
+
+
+def test_last_instruction_does_not_admit_a_longer_encoding():
+    import yara_x
+
+    def matches(pattern, data):
+        rules = yara_x.compile(f"rule r {{ strings: $a = {{ {pattern} }} condition: $a at 0 }}")
+        return bool(rules.scan(bytes.fromhex(data)).matching_rules)
+
+    # mov eax, [rcx+8] must not match mov eax, [rsp+8] (rm=100 adds a SIB byte) ...
+    modrm = _patternize(bytes.fromhex("8B4108"), _gp_settings(), 64)
+    assert matches(modrm, "8B4108") and matches(modrm, "8B5A08") and not matches(modrm, "8B442408")
+    # ... nor mov eax, [rcx+rdx] match mov eax, [rdx+0x11223344] (base=101 adds a disp32).
+    sib = _patternize(bytes.fromhex("8B0411"), _gp_settings(), 64)
+    assert matches(sib, "8B0411") and matches(sib, "8B041A") and not matches(sib, "8B041544332211")
+    # Mid-pattern the compact form stays: the next instruction pins the length.
+    assert _patternize(bytes.fromhex("8B4108C3"), _gp_settings(), 64).startswith("8B(4?|5?|6?|7?)")

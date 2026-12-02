@@ -52,16 +52,19 @@ class ModRm:
     def is_mem_with_rm_base_reg_and_disp(self):
         return self.mod in (1, 2) and self.is_mem_with_rm_base_reg()
 
-    def parameterize(self, rotate_reg, rotate_rm, settings: SettingsDialog) -> str:
-        """Render the byte with mod fixed and the reg and/or rm field wildcarded."""
+    def parameterize(self, rotate_reg, rotate_rm, settings: SettingsDialog, exact_length=False) -> str:
+        """Render the byte with mod fixed and the reg and/or rm field wildcarded.
+
+        With both wildcarded the length-changing escapes are left out only for ``exact_length``:
+        that takes 48 or 56 literal alternatives, and elsewhere the next instruction pins the length.
+        """
+        # In a memory form rm=100 means "SIB byte follows" and mod=00 rm=101 "disp32 only":
+        # neither is another base register, and both change the instruction's length.
+        escapes = () if self.mod == 3 else (4, 5) if self.mod == 0 else (4,)
         if rotate_reg and rotate_rm:
-            # Leaving out the escapes below would take 48 or 56 literal alternatives per byte.
-            return generate_8bit_pattern_5_0_any(self.mod)
+            return generate_8bit_pattern_5_0_any(self.mod, settings, escapes if exact_length else ())
         if rotate_reg:
             return generate_8bit_pattern_5_3_any(self.mod, self.rm, settings)
         if rotate_rm:
-            # In a memory form rm=100 means "SIB byte follows" and mod=00 rm=101 "disp32 only":
-            # neither is another base register, and both change the instruction's length.
-            escapes = () if self.mod == 3 else (4, 5) if self.mod == 0 else (4,)
             return generate_8bit_pattern_2_0_any(self.mod, self.reg, settings, escapes)
         return f"{self.value:02X}"

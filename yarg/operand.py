@@ -21,9 +21,10 @@ def _base_disp_wildcarded(base, settings: SettingsDialog) -> bool:
 
 
 class OperandParameterizer:
-    def __init__(self, instr, db=None):
+    def __init__(self, instr, db=None, exact_length=False):
         self._instr = instr
         self._db = db
+        self._exact_length = exact_length
 
         rex = instr.rex & 0xF
         rex_r, rex_x, rex_b = (rex >> 2) & 1, (rex >> 1) & 1, rex & 1
@@ -59,7 +60,7 @@ class OperandParameterizer:
 
     def parameterize_modrm_byte(self, settings: SettingsDialog) -> str:
         assert self.modrm is not None
-        return self.modrm.parameterize(*self._modrm_rotation(settings), settings)
+        return self.modrm.parameterize(*self._modrm_rotation(settings), settings, self._exact_length)
 
     def _sib_rotation(self, sib_op, settings: SettingsDialog) -> tuple[int, int]:
         """Whether the SIB index and base register fields are wildcarded, as ``(index, base)`` flags."""
@@ -76,7 +77,7 @@ class OperandParameterizer:
             print(f"[!] {self._instr.address:08X}: Match operands to Sib data failed! Used default template")
             return WILDCARD_BYTE
 
-        return self.sib.parameterize(*self._sib_rotation(sib_op, settings), settings)
+        return self.sib.parameterize(*self._sib_rotation(sib_op, settings), settings, self._exact_length)
 
     def rex_free_bits(self, settings: SettingsDialog) -> int:
         """REX.R/X/B bits (as a REX low-nibble mask) whose ModR/M or SIB register field is wildcarded."""
@@ -158,7 +159,7 @@ class OperandParameterizer:
 
         alt_modrm = replace(self.modrm, mod=3 - self.modrm.mod)
         alt_disp_size = 4 if alt_modrm.mod == 2 else 1
-        alt_modrm_t = alt_modrm.parameterize(*self._modrm_rotation(settings), settings)
+        alt_modrm_t = alt_modrm.parameterize(*self._modrm_rotation(settings), settings, self._exact_length)
         return alt_modrm_t + sib_t + WILDCARD_BYTE * alt_disp_size
 
     def parameterize_imm(self, settings: SettingsDialog) -> str:

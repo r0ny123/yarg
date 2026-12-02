@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Changed
-- The basic-block shortcut is `Ctrl+Alt+L`; `Ctrl+Alt+B` is IDA's own shortcut for the Breakpoints window.
+- The basic-block shortcut is `Ctrl+Alt+N`; `Ctrl+Alt+B` is IDA's own shortcut for the Breakpoints window.
 - An FS- or GS-relative displacement (a TEB or TLS offset such as `gs:[0x30]`) is kept literal instead of being masked as an address.
 - The benchmark builds its baseline with `-fno-omit-frame-pointer`, so the "frame pointer omitted" variant differs from it on compilers whose `-O2` already omits frame pointers.
 - The idalib integration test now fails when the benchmark fails, and is skipped only where idalib or an x86-64 C compiler is missing.
@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - A 64-bit absolute address encoded through a SIB byte with no base and no index has its address masked per the settings and its SIB byte kept; it was the other way round.
 - "Wildcard constants used with a general-purpose register" now also covers instructions that carry the register in the opcode (`mov eax, imm32`) or imply it (`add eax, imm32`).
 - `SIL`, `DIL`, `SPL` and `BPL` are wildcarded like the other registers.
+- With both register fields of a ModR/M or SIB byte wildcarded, the last instruction of a pattern no longer admits the encodings that add a SIB byte or a 32-bit displacement, so a rule cannot match the start of a longer instruction.
 - Multi-sample rules no longer fail because the fixed-byte anchor held a register the other samples change; the anchor is chosen among the instructions all samples share.
 - Function rules: nested alternations no longer inflate a block's fixed-byte count, and identical blocks count as one vote.
 - Function rules no longer abort on a function that ends in a tail jump.

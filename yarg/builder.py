@@ -245,7 +245,7 @@ def branch_template(instr, dw_opcode: int, settings: SettingsDialog, has_legacy_
     return None
 
 
-def _instr_template(instr, settings: SettingsDialog, db) -> str:
+def _instr_template(instr, settings: SettingsDialog, db, exact_length=False) -> str:
     data = instr.bytes
 
     # Count legacy prefixes from the bytes: capstone drops redundant ones (an F3 on
@@ -255,7 +255,7 @@ def _instr_template(instr, settings: SettingsDialog, db) -> str:
         prefix_len += 1
 
     dw_opcode = unpack("<I", bytes(instr.opcode))[0]
-    op_param = OperandParameterizer(instr, db=db)
+    op_param = OperandParameterizer(instr, db=db, exact_length=exact_length)
     rex_free_bits = 0
     body = branch_template(instr, dw_opcode, settings, prefix_len > 0)
     if body is None and _opcode_embeds_register(dw_opcode):
@@ -304,7 +304,8 @@ def create_pattern_from_code(
     branches: list[bool] = []
     annotations = []
     fallback_count = 0
-    for instr in md.disasm(code, addr):
+    instrs = list(md.disasm(code, addr))
+    for instr in instrs:
         data = instr.bytes
         annotations.append(
             YaraInstructionComment(instr.address, data.hex(), f"{instr.mnemonic} {instr.op_str}".strip())
@@ -329,6 +330,13 @@ def create_pattern_from_code(
     ]
     skipped = list(skip) if skip is not None and len(skip) == len(templates) and not all(skip) else []
     skipped = skipped or [False] * len(templates)
+
+    # Nothing follows the last kept instruction to pin its length, so its register bytes must
+    # not admit an encoding that makes it longer. An anchored one holds its registers already.
+    last = max((index for index, is_skipped in enumerate(skipped) if not is_skipped), default=None)
+    if last is not None and templates[last] == parts[last][0]:
+        exact = _instr_template(instrs[last], settings, db, exact_length=True)
+        templates[last] = _finalize_instr_template(exact, parts[last][1])[0]
 
     # yara-x rejects a jump at either end of a pattern, so jumps go between kept instructions only.
     gap = INTER_INSTRUCTION_GAP if settings.cInterInstructionGaps.checked else 0

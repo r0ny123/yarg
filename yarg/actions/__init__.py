@@ -23,7 +23,7 @@ DEFAULT_ACTIONS = (
     ActionSpec(CreatePatternFromSelectedCodeHandler, "Create YARA rule from selected range", "Ctrl+Alt+R"),
     ActionSpec(CreatePatternFromFunctionHandler, "Create YARA rule from selected function", "Ctrl+Alt+F"),
     ActionSpec(CreatePatternFromSelectedInstructionHandler, "Create YARA rule from selected instruction", "Ctrl+Alt+I"),
-    ActionSpec(CreatePatternFromSelectedBasicBlockHandler, "Create YARA rule from selected basic block", "Ctrl+Alt+L"),
+    ActionSpec(CreatePatternFromSelectedBasicBlockHandler, "Create YARA rule from selected basic block", "Ctrl+Alt+N"),
 )
 
 
