@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-02
+
 ### Changed
 - The basic-block shortcut is `Ctrl+Alt+N`; `Ctrl+Alt+B` is IDA's own shortcut for the Breakpoints window.
 - An FS- or GS-relative displacement (a TEB or TLS offset such as `gs:[0x30]`) is kept literal instead of being masked as an address.
