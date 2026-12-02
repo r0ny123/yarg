@@ -13,7 +13,7 @@ Requires IDA Pro 9.3 or later.
 With [HCLI](https://hcli.docs.hex-rays.com/), which also installs the Python dependencies:
 
 ~~~
-hcli plugin install https://github.com/r0ny123/yarg/releases/download/v1.2.0/yarg-1.2.0.zip
+hcli plugin install yarg
 ~~~
 
 Or by hand: install `requirements.txt` into the Python environment IDA uses, then copy `ida-plugin.json`,
@@ -29,7 +29,7 @@ Right-click in the disassembly view and open **YarG for Yara**, or use the short
 | Selected range | `Ctrl+Alt+R` |
 | Selected function | `Ctrl+Alt+F` |
 | Selected instruction | `Ctrl+Alt+I` |
-| Selected basic block | `Ctrl+Alt+L` |
+| Selected basic block | `Ctrl+Alt+N` |
 
 A settings dialog opens first; every option has a tooltip. The finished rule is shown in a viewer with
 **Copy rule** and **Save as...**. Every rule is compiled with YARA-X before it is shown, and each
