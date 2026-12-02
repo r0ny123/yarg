@@ -77,8 +77,15 @@ def get_function_at(db, ea):
     return db.functions.get_at(ea)
 
 
+def _no_external_blocks():
+    from ida_domain.flowchart import FlowChartFlags
+
+    return FlowChartFlags.NOEXT
+
+
 def iter_basic_blocks(db, func):
-    return _flowchart_cls()(db, func)
+    # Without NOEXT a tail jump adds an empty block for its target outside the function.
+    return _flowchart_cls()(db, func, flags=_no_external_blocks())
 
 
 def has_xrefs_to(db, ea: int) -> bool:

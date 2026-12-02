@@ -646,3 +646,62 @@ def test_gap_invariant_fuzz_self_match():
         checked += 1
 
     assert checked > 50, f"too few cases checked: {checked}"
+
+
+def _gp_settings(**flags) -> SettingsDialog:
+    s = _rex_settings(rex_fixed=True)
+    for name, value in flags.items():
+        if name.endswith("_mode"):
+            setattr(s, name, value)
+        else:
+            getattr(s, name).checked = value
+    return s
+
+
+def test_rotate_by_cl_keeps_the_operation():
+    # ror eax, cl: /1 selects ROR and CL happens to be register 1.
+    assert _patternize(bytes.fromhex("D3C8"), _gp_settings(), 64) == "D3(C8|C9|CA|CB|CC|CD|CE|CF)"
+
+
+def test_absolute_address_through_sib_masks_the_address_not_the_sib():
+    # mov eax, [0x12345678]
+    pattern = _patternize(bytes.fromhex("8B042578563412"), _gp_settings(address_parameterization_mode=0), 64)
+    assert pattern.endswith("25????????")
+
+
+def test_teb_offset_stays_literal():
+    # mov rax, gs:[0x30] and mov eax, fs:[0x30]
+    assert _patternize(bytes.fromhex("65488B042530000000"), _gp_settings(), 64).endswith("2530000000")
+    assert _patternize(bytes.fromhex("64A130000000"), _gp_settings(), 32) == "64A130000000"
+
+
+def test_register_constant_option_covers_opcode_embedded_registers():
+    s = _gp_settings(cGpImmParam=True, cGpRegistersParam=False)
+    s.check_all_gp(False)
+    # mov eax, 0x11223344 as B8 and as C7 /0, then add eax, 0x11223344
+    assert _patternize(bytes.fromhex("B844332211"), s, 64) == "B8????????"
+    assert _patternize(bytes.fromhex("C7C044332211"), s, 64) == "C7C0????????"
+    assert _patternize(bytes.fromhex("0544332211"), s, 64) == "05????????"
+
+
+def test_rex_only_byte_registers_are_wildcarded():
+    # mov sil, al: without the fix SIL is not recognised and the byte stays C6.
+    pattern = _patternize(bytes.fromhex("4088C6"), _gp_settings(), 64)
+    assert "C6" not in pattern and re.fullmatch(_pattern_to_regex(pattern), "4088C6")
+
+
+def test_last_instruction_does_not_admit_a_longer_encoding():
+    import yara_x
+
+    def matches(pattern, data):
+        rules = yara_x.compile(f"rule r {{ strings: $a = {{ {pattern} }} condition: $a at 0 }}")
+        return bool(rules.scan(bytes.fromhex(data)).matching_rules)
+
+    # mov eax, [rcx+8] must not match mov eax, [rsp+8] (rm=100 adds a SIB byte) ...
+    modrm = _patternize(bytes.fromhex("8B4108"), _gp_settings(), 64)
+    assert matches(modrm, "8B4108") and matches(modrm, "8B5A08") and not matches(modrm, "8B442408")
+    # ... nor mov eax, [rcx+rdx] match mov eax, [rdx+0x11223344] (base=101 adds a disp32).
+    sib = _patternize(bytes.fromhex("8B0411"), _gp_settings(), 64)
+    assert matches(sib, "8B0411") and matches(sib, "8B041A") and not matches(sib, "8B041544332211")
+    # Mid-pattern the compact form stays: the next instruction pins the length.
+    assert _patternize(bytes.fromhex("8B4108C3"), _gp_settings(), 64).startswith("8B(4?|5?|6?|7?)")

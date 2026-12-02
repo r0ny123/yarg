@@ -7,17 +7,18 @@ from datetime import date
 from pathlib import Path
 
 import ida_bytes
+import ida_ida
 import ida_kernwin as kw
 from capstone import CS_ARCH_X86, CS_MODE_32, CS_MODE_64, Cs
 from PySide6 import QtWidgets
 
-from ..builder import MAX_STRING_INSTRUCTIONS, create_pattern_from_code, loosened_settings
+from ..builder import MAX_STRING_INSTRUCTIONS, anchor_settings, create_pattern_from_code, loosened_settings
 from ..consensus import consensus_templates
 from ..forms.picker import pick_instructions
 from ..ida_domain_bridge import current_database, file_type_guard, function_name, is_library_code
 from ..rule_viewer import show_yara_rule
 from ..utils import SettingsDialog, __ver_major__, __ver_minor__, get_bitness
-from ..yara_output import YaraOutputError, pattern_matches
+from ..yara_output import YaraOutputError, pattern_matches, rule_matches
 
 
 # The settings last accepted in this IDA session, offered again on the next action.
@@ -38,6 +39,13 @@ class NotInAllSamples(ActionAborted):
 
     def __init__(self):
         super().__init__("This code does not occur in every chosen sample, even with all operands wildcarded.")
+
+
+class UndecodableCode(ActionAborted):
+    """Part of the code is not a decodable instruction, so a rule would cover only what precedes it."""
+
+    def __init__(self, ea: int):
+        super().__init__(f"The bytes at {ea:#x} do not decode as an instruction. Select code only.")
 
 
 class PatternActionHandler(kw.action_handler_t):
@@ -81,6 +89,8 @@ def read_code(start: int, end: int, what: str) -> bytes:
 
 def prepare() -> tuple[int, Cs, SettingsDialog]:
     """Checks the bitness and asks for settings; returns ``(bitness, disassembler, settings)``."""
+    if ida_ida.inf_get_procname() != "metapc":
+        raise ActionAborted("YarG supports x86 and x86-64 code only")
     bitness = get_bitness()
     if bitness == 16:
         raise ActionAborted("16-bit mode is unsupported")
@@ -141,6 +151,18 @@ def rule_context(db, what: str, start: int, end: int, bitness: int, samples: Seq
     return {"meta": meta, "guard": file_type_guard(db)}
 
 
+def verify_samples(rule: str, samples: Sequence[bytes]) -> None:
+    """Refuses a finished rule that misses one of the samples its ``meta`` says it matches."""
+    missed = [hashlib.sha256(sample).hexdigest() for sample in samples if not rule_matches(rule, sample)]
+    if missed:
+        raise ActionAborted(
+            "The patterns occur in every chosen sample, but the finished rule does not match "
+            + ", ".join(missed)
+            + ". The usual cause is a file format other than the loaded file's, "
+            "which the file-type check in the condition rejects."
+        )
+
+
 def generate_pattern(
     md: Cs, code: bytes, ea: int, settings: SettingsDialog, db, pick=False, samples: Sequence[bytes] = ()
 ) -> tuple[str, list]:
@@ -150,6 +172,9 @@ def generate_pattern(
     loosened just enough to match each of them too, or NotInAllSamples is raised.
     """
     result = create_pattern_from_code(md, code, ea, settings, db=db)
+    decoded = sum(len(annotation.raw_bytes) // 2 for annotation in result.annotations)
+    if decoded != len(code):
+        raise UndecodableCode(ea + decoded)
     skip = None
     if pick and settings.cPickInstructions.checked and len(result.annotations) > 1:
         rows = [(annotation.ea, annotation.disassembly) for annotation in result.annotations]
@@ -167,10 +192,15 @@ def generate_pattern(
                 )
     if samples:
         loose = create_pattern_from_code(md, code, ea, loosened_settings(settings), db=db, skip=skip)
+        anchors = ()
+        if settings.cAtomGovernor.checked:
+            anchored = create_pattern_from_code(md, code, ea, anchor_settings(settings), db=db, skip=skip)
+            anchors = [annotation.template for annotation in anchored.annotations]
         templates = consensus_templates(
             [annotation.template for annotation in result.annotations],
             [annotation.template for annotation in loose.annotations],
             samples,
+            anchors,
         )
         if templates is None:
             raise NotInAllSamples()

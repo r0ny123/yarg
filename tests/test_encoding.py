@@ -87,6 +87,7 @@ def test_locator_resolves_sib_register_size():
             self.operands = operands
             self.address = 0x401000
             self.rex = 0
+            self.opcode = [0x8B, 0, 0, 0]
 
         def reg_name(self, r):
             return f"reg_{r}"
@@ -199,6 +200,7 @@ def test_locator_does_not_crash_on_non_mem_operands():
             self.operands = operands
             self.address = 0x401000
             self.rex = 0
+            self.opcode = [0x8B, 0, 0, 0]
 
         def reg_name(self, r):
             return f"reg_{r}"

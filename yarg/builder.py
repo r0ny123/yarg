@@ -111,10 +111,16 @@ def _enforce_block_atom(parts: list[tuple[str, bytes, str]], min_atom: int = 2) 
     return templates
 
 
-def _anchor_settings(settings: SettingsDialog) -> SettingsDialog:
+def anchor_settings(settings: SettingsDialog) -> SettingsDialog:
     """A copy of ``settings`` that holds every register and emits no encoding variants."""
     anchor = copy(settings)
-    for name in ("cGpRegistersParam", "cSRegistersParam", "cBranchEncodingVariants", "cStackDispSizeVariants"):
+    for name in (
+        "cGpRegistersParam",
+        "cSRegistersParam",
+        "cBranchEncodingVariants",
+        "cStackDispSizeVariants",
+        "cAtomGovernor",
+    ):
         setattr(anchor, name, type(getattr(settings, name))())
     return anchor
 
@@ -126,8 +132,13 @@ def split_code(md: Cs, code: bytes, addr: int, limit: int = MAX_STRING_INSTRUCTI
 
 
 def loosened_settings(settings: SettingsDialog) -> SettingsDialog:
-    """A copy of ``settings`` that wildcards every register, constant, memory offset and address."""
+    """A copy of ``settings`` that wildcards every register, constant, memory offset and address.
+
+    The atom governor is off: it would hold one instruction's registers, which another sample
+    may not share.
+    """
     loose = copy(settings)
+    loose.cAtomGovernor = type(settings.cAtomGovernor)()
     for name in (
         "cGpRegistersParam",
         "cSRegistersParam",
@@ -234,7 +245,7 @@ def branch_template(instr, dw_opcode: int, settings: SettingsDialog, has_legacy_
     return None
 
 
-def _instr_template(instr, settings: SettingsDialog, db) -> str:
+def _instr_template(instr, settings: SettingsDialog, db, exact_length=False) -> str:
     data = instr.bytes
 
     # Count legacy prefixes from the bytes: capstone drops redundant ones (an F3 on
@@ -244,7 +255,7 @@ def _instr_template(instr, settings: SettingsDialog, db) -> str:
         prefix_len += 1
 
     dw_opcode = unpack("<I", bytes(instr.opcode))[0]
-    op_param = OperandParameterizer(instr, db=db)
+    op_param = OperandParameterizer(instr, db=db, exact_length=exact_length)
     rex_free_bits = 0
     body = branch_template(instr, dw_opcode, settings, prefix_len > 0)
     if body is None and _opcode_embeds_register(dw_opcode):
@@ -288,20 +299,19 @@ def create_pattern_from_code(
     the kept instructions on either side. It is ignored unless at least one instruction is kept.
     """
     governed = settings.cAtomGovernor.checked
-    anchor_settings = _anchor_settings(settings) if governed else settings
+    anchored = anchor_settings(settings) if governed else settings
     parts: list[tuple[str, bytes, str]] = []
     branches: list[bool] = []
     annotations = []
     fallback_count = 0
-    for instr in md.disasm(code, addr):
+    instrs = list(md.disasm(code, addr))
+    for instr in instrs:
         data = instr.bytes
         annotations.append(
             YaraInstructionComment(instr.address, data.hex(), f"{instr.mnemonic} {instr.op_str}".strip())
         )
         template, fell_back = _finalize_instr_template(_instr_template(instr, settings, db), data)
-        anchor = (
-            _finalize_instr_template(_instr_template(instr, anchor_settings, db), data)[0] if governed else template
-        )
+        anchor = _finalize_instr_template(_instr_template(instr, anchored, db), data)[0] if governed else template
         parts.append((template, data, anchor))
         branches.append(_is_relative_branch(instr))
         fallback_count += fell_back
@@ -320,6 +330,13 @@ def create_pattern_from_code(
     ]
     skipped = list(skip) if skip is not None and len(skip) == len(templates) and not all(skip) else []
     skipped = skipped or [False] * len(templates)
+
+    # Nothing follows the last kept instruction to pin its length, so its register bytes must
+    # not admit an encoding that makes it longer. An anchored one holds its registers already.
+    last = max((index for index, is_skipped in enumerate(skipped) if not is_skipped), default=None)
+    if last is not None and templates[last] == parts[last][0]:
+        exact = _instr_template(instrs[last], settings, db, exact_length=True)
+        templates[last] = _finalize_instr_template(exact, parts[last][1])[0]
 
     # yara-x rejects a jump at either end of a pattern, so jumps go between kept instructions only.
     gap = INTER_INSTRUCTION_GAP if settings.cInterInstructionGaps.checked else 0

@@ -105,7 +105,10 @@ def pattern_atom_ok(pattern: str, min_atom: int = 2) -> bool:
 
 def fixed_byte_count(pattern: str) -> int:
     """Number of fully-fixed bytes in a YARA hex pattern, outside alternation groups and jumps."""
-    flat = re.sub(r"\([^)]*\)|\[[^\]]*\]", "", pattern)
+    flat = re.sub(r"\[[^\]]*\]", "", pattern)
+    # Alternations nest (a stack-offset variant around a register alternation): strip inside out.
+    while (stripped := re.sub(r"\([^()]*\)", "", flat)) != flat:
+        flat = stripped
     return sum("?" not in flat[i : i + 2] for i in range(0, len(flat) - 1, 2))
 
 
@@ -228,6 +231,11 @@ def pattern_matches(pattern: str, data: bytes) -> bool:
     return bool(rules.scan(data).matching_rules)
 
 
+def rule_matches(source: str, data: bytes) -> bool:
+    """Whether a complete rule matches ``data``."""
+    return bool(yara_x.compile(source).scan(data).matching_rules)
+
+
 _TRAILING_JUMP_LINE_RE = re.compile(r"^(?P<body>\s+\S.*?) (?P<jump>\[\d+-\d+\])$")
 
 
@@ -320,9 +328,13 @@ def build_function_rule(
     ``require_strong`` refuses a function without a strong block instead of falling back to
     every block: patterns loosened to fit several samples are too generic to carry a rule.
     """
+    # Identical strings match at the same offsets and would each count as a vote.
+    unique: dict[str, tuple[int, Sequence[YaraInstructionComment]]] = {}
+    for block_ea, pattern, annotations in block_patterns:
+        unique.setdefault(pattern, (block_ea, annotations))
     all_patterns = [
         YaraBytePattern(f"{var_prefix}{format_rule_address(block_ea, bitness)}", pattern, annotations)
-        for block_ea, pattern, annotations in block_patterns
+        for pattern, (block_ea, annotations) in unique.items()
     ]
 
     half_plus_one = (len(all_patterns) // 2) + 1

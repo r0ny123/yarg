@@ -236,8 +236,8 @@ class SettingsDialog:
         buttons.button(standard.RestoreDefaults).clicked.connect(self._restore_defaults)
         main_layout.addWidget(buttons)
 
-        self._apply_master(self.gp_chk_regs, self.cGpRegistersParam.checked)
-        self._apply_master(self.sp_chk_regs, self.cSRegistersParam.checked)
+        self._apply_master(self.gp_chk_regs, self.cGpRegistersParam.checked, check=False)
+        self._apply_master(self.sp_chk_regs, self.cSRegistersParam.checked, check=False)
 
         try:
             if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted:
@@ -365,11 +365,12 @@ class SettingsDialog:
         if (widget := self._checkbox_widgets.get(id(control))) is not None:
             widget.setChecked(state)
 
-    def _apply_master(self, controls, enabled):
+    def _apply_master(self, controls, enabled, check=True):
         for control in controls:
             if (widget := self._checkbox_widgets.get(id(control))) is not None:
                 widget.setEnabled(bool(enabled))
-                widget.setChecked(bool(enabled))
+                if check:
+                    widget.setChecked(bool(enabled))
 
     def _sync_from_widgets(self):
         for _, control in self._named_controls():

@@ -214,7 +214,9 @@ def test_function_rule_threshold_caps_correctly_for_single_block():
 def test_function_rule_threshold_caps_correctly_for_five_blocks():
     # 5 blocks: half_plus_one = (5 // 2) + 1 = 3
     # required = min(3 + 3 // 2, 5) = min(4, 5) = 4
-    blocks = [(0x401000 + i * 0x10, "90", [YaraInstructionComment(0x401000 + i * 0x10, "90", "nop")]) for i in range(5)]
+    blocks = [
+        (0x401000 + i * 0x10, f"9{i}", [YaraInstructionComment(0x401000 + i * 0x10, f"9{i}", "xchg")]) for i in range(5)
+    ]
     rule = build_function_rule(0x401000, blocks, 32, "code_at_")
     assert "4 of ($code_at_*)" in rule
 
@@ -259,7 +261,11 @@ def test_fixed_byte_count_ignores_wildcards_groups_and_jumps():
 
 def test_weighted_voting_keeps_strong_blocks_and_requires_a_majority():
     rule = build_function_rule(
-        0x401000, _blocks(STRONG, STRONG, STRONG, STRONG, WEAK, WEAK), 32, "code_at_", weighted_voting=True
+        0x401000,
+        _blocks(STRONG + "00", STRONG + "01", STRONG + "02", STRONG + "03", WEAK, "CC"),
+        32,
+        "code_at_",
+        weighted_voting=True,
     )
 
     assert rule.count("$code_at_004010") == 4
@@ -409,3 +415,27 @@ def test_function_rule_can_refuse_to_fall_back_to_weak_blocks():
         build_function_rule(
             0x401000, _blocks("558BEC", WEAK), 32, "code_at_", weighted_voting=True, require_strong=True
         )
+
+
+def test_fixed_byte_count_handles_nested_alternations():
+    # 48 8D, then a stack-offset variant around a register alternation, then 48 89 C7.
+    assert fixed_byte_count("488D(AC(24|64)????????|6C(24|64)??)4889C7") == 5
+
+
+def test_identical_blocks_vote_once():
+    rule = build_function_rule(0x401000, _blocks(STRONG, STRONG, STRONG + "90"), 32, "code_at_", weighted_voting=True)
+
+    assert rule.count("$code_at_004010") == 2
+    assert "2 of ($code_at_*)" in rule
+
+
+def test_consensus_anchors_on_an_instruction_the_samples_share():
+    from yarg.consensus import consensus_templates
+
+    # mov eax, 5 / mov ebx, 7, anchored on the first. The other sample changes that constant,
+    # so only the second instruction can anchor.
+    strict = ["B805000000", "BB????????"]
+    loose = ["B8????????", "BB????????"]
+    anchors = ["B805000000", "BB07000000"]
+    other = b"\xb8\x09\x00\x00\x00\xbb\x07\x00\x00\x00"
+    assert consensus_templates(strict, loose, [other], anchors) == ["B8????????", "BB07000000"]

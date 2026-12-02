@@ -41,7 +41,15 @@ def pick_instructions(rows: list[tuple[int, str]], suggested: list[bool]) -> lis
     buttons.rejected.connect(dialog.reject)
     layout.addWidget(buttons)
 
+    checked = QtCore.Qt.CheckState.Checked
+    ok = buttons.button(standard.Ok)
+
+    def update_ok(*_):
+        ok.setEnabled(any(instructions.item(index).checkState() == checked for index in range(len(rows))))
+
+    instructions.itemChanged.connect(update_ok)
+    update_ok()
+
     if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted:
         return None
-    checked = QtCore.Qt.CheckState.Checked
     return [instructions.item(index).checkState() == checked for index in range(len(rows))]

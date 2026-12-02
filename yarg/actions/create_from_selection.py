@@ -9,6 +9,7 @@ from .common import (
     prepare,
     read_code,
     rule_context,
+    verify_samples,
 )
 
 
@@ -26,5 +27,6 @@ class CreatePatternFromSelectedCodeHandler(PatternActionHandler):
             context = rule_context(db, "Selected code in", start, end, bitness, samples)
 
         rule = build_code_rule(start, pattern, annotations, bitness, VAR_NAME, "range", rule_end_ea=end, **context)
+        verify_samples(rule, samples)
         width = bitness // 4
         return f"YarG range {start:0{width}X}-{end:0{width}X}", rule

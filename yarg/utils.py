@@ -62,8 +62,12 @@ def generate_8bit_pattern_2_0_any(v_7_6, v_5_3, settings: SettingsDialog, exclud
     return _compact_byte_alternatives([fixed | i for i in range(8) if i not in exclude], settings)
 
 
-def generate_8bit_pattern_5_0_any(v_7_6) -> str:
-    return "(" + "|".join(f"{(v_7_6 << 2) | i:X}{TEMPLATE_SYMBOL}" for i in range(4)) + ")"
+def generate_8bit_pattern_5_0_any(v_7_6, settings: SettingsDialog | None = None, exclude=()) -> str:
+    """Bits 5-0 free. With ``exclude``, the listed values of bits 2-0 are left out."""
+    if not exclude or settings is None:
+        return "(" + "|".join(f"{(v_7_6 << 2) | i:X}{TEMPLATE_SYMBOL}" for i in range(4)) + ")"
+    values = [(v_7_6 << 6) | (high << 3) | low for high in range(8) for low in range(8) if low not in exclude]
+    return _compact_byte_alternatives(values, settings)
 
 
 def generate_8bit_pattern_5_3_any(v_7_6, v_2_0, settings: SettingsDialog) -> str:
@@ -80,6 +84,8 @@ def get_reg(reg_id, size, instr) -> int | None:
 
 
 def get_reg_size(reg) -> int | None:
+    if reg in _REX_BYTE_REGS.values():
+        return 8
     return next((size for size, regs in REGISTER_LOOKUP_TABLE.items() if reg in regs), None)
 
 
